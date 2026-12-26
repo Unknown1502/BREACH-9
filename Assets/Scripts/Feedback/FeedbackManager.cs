@@ -1,0 +1,549 @@
+using System.Collections.Generic;
+using Breach.Core;
+using Breach.Gameplay;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace Breach.Feedback
+{
+    [DisallowMultipleComponent]
+    public sealed class FeedbackManager : MonoBehaviour
+    {
+        private const int AudioVoiceCount = 6;
+        private const int DefaultBurstPoolSize = 6;
+
+        [SerializeField] private DualDoorBreach breachController;
+        [SerializeField] private GameManager gameManager;
+        [SerializeField] private AudioSource audioSource;
+        [SerializeField] private AudioClip doorBreachClip;
+        [SerializeField] private AudioClip slowMotionEnterClip;
+        [SerializeField] private AudioClip slowMotionExitClip;
+        [SerializeField] private AudioClip hostileNeutralizedClip;
+        [SerializeField] private AudioClip penaltyClip;
+        [SerializeField] private AudioClip objectiveSecuredClip;
+        [SerializeField] private AudioClip fallbackClickClip;
+        [SerializeField] private AudioClip fallbackChimeClip;
+        [SerializeField, Range(0f, 0.1f)] private float hitStopSeconds = 0.03f;
+        [SerializeField, Range(0f, 1f)] private float audioVolume = 0.7f;
+        [SerializeField, Range(0.01f, 1f)] private float vignetteFadeSeconds = 0.22f;
+        [SerializeField, Range(0f, 1f)] private float vignetteOpacity = 0.28f;
+        [SerializeField] private ParticleSystem[] burstPool;
+        [SerializeField] private Image vignetteImage;
+
+        private readonly List<AudioClip> _generatedClips = new List<AudioClip>();
+        private AudioSource[] _audioSources;
+        private GameObject _generatedVoiceRoot;
+        private GameObject _generatedBurstRoot;
+        private GameObject _generatedVignetteRoot;
+        private Texture2D _vignetteTexture;
+        private Sprite _vignetteSprite;
+        private Sprite _originalVignetteSprite;
+        private Color _originalVignetteColor;
+        private Material _particleMaterial;
+        private Color _vignetteColor;
+        private float _vignetteRemaining;
+        private float _vignetteDuration;
+        private int _nextAudioSource;
+        private int _nextBurst;
+        private bool _ownsAudioSource;
+
+        private void Awake()
+        {
+            if (breachController == null)
+            {
+                breachController = GetComponent<DualDoorBreach>();
+            }
+
+            if (gameManager == null)
+            {
+                gameManager = GetComponent<GameManager>();
+                if (gameManager == null)
+                {
+                    gameManager = FindObjectOfType<GameManager>();
+                }
+            }
+
+            InitializeAudio();
+            InitializeBurstPool();
+            InitializeVignette();
+        }
+
+        private void OnEnable()
+        {
+            if (breachController != null)
+            {
+                breachController.OnBreachStarted += HandleBreachStarted;
+                breachController.OnSlowMotionEntered += HandleSlowMotionEntered;
+                breachController.OnSlowMotionExited += HandleSlowMotionExited;
+                breachController.OnBreachReset += HandleBreachReset;
+            }
+
+            if (gameManager != null)
+            {
+                gameManager.OnAcceptedTargetImpact += HandleAcceptedTargetImpact;
+                gameManager.OnTimeFeedback += HandleTimeFeedback;
+                gameManager.OnRoomObjectiveCompleted += HandleRoomObjectiveCompleted;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (breachController != null)
+            {
+                breachController.OnBreachStarted -= HandleBreachStarted;
+                breachController.OnSlowMotionEntered -= HandleSlowMotionEntered;
+                breachController.OnSlowMotionExited -= HandleSlowMotionExited;
+                breachController.OnBreachReset -= HandleBreachReset;
+                breachController.CancelHitStop();
+            }
+
+            if (gameManager != null)
+            {
+                gameManager.OnAcceptedTargetImpact -= HandleAcceptedTargetImpact;
+                gameManager.OnTimeFeedback -= HandleTimeFeedback;
+                gameManager.OnRoomObjectiveCompleted -= HandleRoomObjectiveCompleted;
+            }
+
+            ClearTransientFeedback();
+        }
+
+        private void Update()
+        {
+            if (_vignetteRemaining <= 0f || vignetteImage == null)
+            {
+                return;
+            }
+
+            _vignetteRemaining = Mathf.Max(0f, _vignetteRemaining - Time.unscaledDeltaTime);
+            float fade = _vignetteDuration <= 0f ? 0f : _vignetteRemaining / _vignetteDuration;
+            vignetteImage.color = new Color(_vignetteColor.r, _vignetteColor.g, _vignetteColor.b, _vignetteOpacity * fade);
+        }
+
+        private void OnDestroy()
+        {
+            if (_generatedVignetteRoot == null && vignetteImage != null)
+            {
+                vignetteImage.sprite = _originalVignetteSprite;
+                vignetteImage.color = _originalVignetteColor;
+            }
+            for (int i = 0; i < _generatedClips.Count; i++)
+            {
+                Destroy(_generatedClips[i]);
+            }
+
+            if (_vignetteSprite != null)
+            {
+                Destroy(_vignetteSprite);
+            }
+
+            if (_vignetteTexture != null)
+            {
+                Destroy(_vignetteTexture);
+            }
+
+            if (_particleMaterial != null)
+            {
+                Destroy(_particleMaterial);
+            }
+
+            if (_generatedVoiceRoot != null)
+            {
+                Destroy(_generatedVoiceRoot);
+            }
+
+            if (_generatedBurstRoot != null)
+            {
+                Destroy(_generatedBurstRoot);
+            }
+
+            if (_generatedVignetteRoot != null)
+            {
+                Destroy(_generatedVignetteRoot);
+            }
+
+            if (_ownsAudioSource && audioSource != null)
+            {
+                Destroy(audioSource);
+            }
+        }
+
+        private void InitializeAudio()
+        {
+            if (audioSource == null)
+            {
+                audioSource = GetComponent<AudioSource>();
+                if (audioSource == null)
+                {
+                    audioSource = gameObject.AddComponent<AudioSource>();
+                    _ownsAudioSource = true;
+                }
+            }
+
+            ConfigureAudioSource(audioSource);
+            _audioSources = new AudioSource[AudioVoiceCount];
+            _audioSources[0] = audioSource;
+            _generatedVoiceRoot = new GameObject("BREACH-9 Audio Voices");
+            _generatedVoiceRoot.transform.SetParent(transform, false);
+
+            for (int i = 1; i < _audioSources.Length; i++)
+            {
+                GameObject voiceObject = new GameObject("Voice " + i);
+                voiceObject.transform.SetParent(_generatedVoiceRoot.transform, false);
+                AudioSource voice = voiceObject.AddComponent<AudioSource>();
+                ConfigureAudioSource(voice);
+                _audioSources[i] = voice;
+            }
+
+            doorBreachClip = EnsureClip(doorBreachClip, AudioCue.DoorBreach, null);
+            slowMotionEnterClip = EnsureClip(slowMotionEnterClip, AudioCue.SlowMotionEnter, fallbackClickClip);
+            slowMotionExitClip = EnsureClip(slowMotionExitClip, AudioCue.SlowMotionExit, fallbackClickClip);
+            hostileNeutralizedClip = EnsureClip(hostileNeutralizedClip, AudioCue.HostileNeutralized, fallbackClickClip);
+            penaltyClip = EnsureClip(penaltyClip, AudioCue.Penalty, fallbackClickClip);
+            objectiveSecuredClip = EnsureClip(objectiveSecuredClip, AudioCue.ObjectiveSecured, fallbackChimeClip);
+        }
+
+        private void InitializeBurstPool()
+        {
+            if (burstPool != null && burstPool.Length > 0)
+            {
+                for (int i = 0; i < burstPool.Length; i++)
+                {
+                    ConfigureParticleSystem(burstPool[i]);
+                }
+
+                return;
+            }
+
+            _generatedBurstRoot = new GameObject("BREACH-9 Impact Burst Pool");
+            _generatedBurstRoot.transform.SetParent(transform, false);
+            burstPool = new ParticleSystem[DefaultBurstPoolSize];
+            for (int i = 0; i < burstPool.Length; i++)
+            {
+                GameObject burstObject = new GameObject("Impact Burst " + i);
+                burstObject.transform.SetParent(_generatedBurstRoot.transform, false);
+                ParticleSystem particleSystem = burstObject.AddComponent<ParticleSystem>();
+                ConfigureParticleSystem(particleSystem);
+                burstPool[i] = particleSystem;
+            }
+
+            Shader particleShader = Shader.Find("Particles/Standard Unlit");
+            if (particleShader != null)
+            {
+                _particleMaterial = new Material(particleShader);
+                for (int i = 0; i < burstPool.Length; i++)
+                {
+                    ParticleSystemRenderer particleRenderer = burstPool[i].GetComponent<ParticleSystemRenderer>();
+                    if (particleRenderer != null)
+                    {
+                        particleRenderer.sharedMaterial = _particleMaterial;
+                    }
+                }
+            }
+        }
+
+        private void InitializeVignette()
+        {
+            if (vignetteImage == null)
+            {
+                _generatedVignetteRoot = new GameObject("BREACH-9 Feedback Overlay", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+                _generatedVignetteRoot.transform.SetParent(transform, false);
+                Canvas canvas = _generatedVignetteRoot.GetComponent<Canvas>();
+                canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                canvas.sortingOrder = 5000;
+
+                GameObject imageObject = new GameObject("Vignette", typeof(RectTransform), typeof(Image));
+                imageObject.transform.SetParent(_generatedVignetteRoot.transform, false);
+                vignetteImage = imageObject.GetComponent<Image>();
+                RectTransform imageTransform = imageObject.GetComponent<RectTransform>();
+                imageTransform.anchorMin = Vector2.zero;
+                imageTransform.anchorMax = Vector2.one;
+                imageTransform.offsetMin = Vector2.zero;
+                imageTransform.offsetMax = Vector2.zero;
+            }
+
+            _originalVignetteSprite = vignetteImage.sprite;
+            _originalVignetteColor = vignetteImage.color;
+            vignetteImage.raycastTarget = false;
+            _vignetteTexture = CreateVignetteTexture(128);
+            _vignetteSprite = Sprite.Create(
+                _vignetteTexture,
+                new Rect(0f, 0f, _vignetteTexture.width, _vignetteTexture.height),
+                new Vector2(0.5f, 0.5f));
+            vignetteImage.sprite = _vignetteSprite;
+            vignetteImage.color = new Color(1f, 1f, 1f, 0f);
+        }
+
+        private AudioClip EnsureClip(AudioClip clip, AudioCue cue, AudioClip optionalFallback)
+        {
+            if (clip != null)
+            {
+                return clip;
+            }
+
+            if (optionalFallback != null)
+            {
+                return optionalFallback;
+            }
+
+            float[] samples = ProceduralAudioSynth.CreateSamples(cue);
+            AudioClip generatedClip = AudioClip.Create(
+                "BREACH-9 " + cue,
+                samples.Length,
+                1,
+                ProceduralAudioSynth.DefaultSampleRate,
+                false);
+            generatedClip.SetData(samples, 0);
+            _generatedClips.Add(generatedClip);
+            return generatedClip;
+        }
+
+        private static void ConfigureAudioSource(AudioSource source)
+        {
+            source.playOnAwake = false;
+            source.loop = false;
+            source.spatialBlend = 0f;
+            source.dopplerLevel = 0f;
+        }
+
+        private void ConfigureParticleSystem(ParticleSystem particleSystem)
+        {
+            if (particleSystem == null)
+            {
+                return;
+            }
+
+            ParticleSystem.MainModule main = particleSystem.main;
+            main.playOnAwake = false;
+            main.loop = false;
+            main.duration = 0.6f;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.2f, 0.42f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(1.2f, 2.8f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.035f, 0.085f);
+            main.maxParticles = 24;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+
+            ParticleSystem.EmissionModule emission = particleSystem.emission;
+            emission.enabled = false;
+            ParticleSystem.ShapeModule shape = particleSystem.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.04f;
+        }
+
+        private static Texture2D CreateVignetteTexture(int size)
+        {
+            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false, true);
+            texture.name = "BREACH-9 Procedural Vignette";
+            texture.filterMode = FilterMode.Bilinear;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float vertical = (y / (float)(size - 1)) * 2f - 1f;
+                for (int x = 0; x < size; x++)
+                {
+                    float horizontal = (x / (float)(size - 1)) * 2f - 1f;
+                    float radius = Mathf.Sqrt(horizontal * horizontal + vertical * vertical) * 0.7071f;
+                    byte alpha = (byte)(Mathf.Clamp01((radius - 0.42f) / 0.48f) * 255f);
+                    pixels[y * size + x] = new Color32(255, 255, 255, alpha);
+                }
+            }
+
+            texture.SetPixels32(pixels);
+            texture.Apply(false, true);
+            return texture;
+        }
+
+        private void HandleBreachStarted(EntryType entryType)
+        {
+            PlayCue(AudioCue.DoorBreach);
+            FlashVignette(Color.cyan, vignetteFadeSeconds, vignetteOpacity);
+        }
+
+        private void HandleSlowMotionEntered()
+        {
+            PlayCue(AudioCue.SlowMotionEnter);
+        }
+
+        private void HandleSlowMotionExited()
+        {
+            PlayCue(AudioCue.SlowMotionExit);
+        }
+
+        private void HandleAcceptedTargetImpact(
+            TargetType targetType,
+            bool isValidHit,
+            long reactionMs,
+            Vector3 impactPosition,
+            int combo)
+        {
+            EmitBurst(impactPosition, GetImpactColor(targetType));
+
+            switch (targetType)
+            {
+                case TargetType.HostileDrone:
+                    PlayCue(AudioCue.HostileNeutralized, combo);
+                    if (breachController != null)
+                    {
+                        breachController.RequestHitStop(hitStopSeconds);
+                    }
+                    break;
+                case TargetType.FriendlyUnit:
+                case TargetType.HoloDecoy:
+                    PlayCue(AudioCue.Penalty);
+                    FlashVignette(Color.red, vignetteFadeSeconds, vignetteOpacity);
+                    break;
+                case TargetType.DataCore:
+                    FlashVignette(Color.cyan, vignetteFadeSeconds, vignetteOpacity);
+                    break;
+            }
+        }
+
+        private void HandleTimeFeedback(float seconds)
+        {
+            FlashVignette(seconds >= 0f ? Color.green : Color.red, vignetteFadeSeconds, vignetteOpacity);
+        }
+
+        private void HandleRoomObjectiveCompleted()
+        {
+            PlayCue(AudioCue.ObjectiveSecured);
+        }
+
+        private void HandleBreachReset()
+        {
+            ClearTransientFeedback();
+        }
+
+        private void PlayCue(AudioCue cue, int combo = 1)
+        {
+            AudioClip clip;
+            switch (cue)
+            {
+                case AudioCue.DoorBreach: clip = doorBreachClip; break;
+                case AudioCue.SlowMotionEnter: clip = slowMotionEnterClip; break;
+                case AudioCue.SlowMotionExit: clip = slowMotionExitClip; break;
+                case AudioCue.HostileNeutralized: clip = hostileNeutralizedClip; break;
+                case AudioCue.Penalty: clip = penaltyClip; break;
+                case AudioCue.ObjectiveSecured: clip = objectiveSecuredClip; break;
+                default: return;
+            }
+
+            AudioSource voice = GetAvailableAudioSource();
+            if (voice == null || clip == null)
+            {
+                return;
+            }
+
+            voice.pitch = cue == AudioCue.HostileNeutralized
+                ? Mathf.Clamp(0.9f + Mathf.Max(0, combo - 1) * 0.065f, 0.8f, 1.8f)
+                : 1f;
+            voice.PlayOneShot(clip, audioVolume);
+        }
+
+        private AudioSource GetAvailableAudioSource()
+        {
+            if (_audioSources == null || _audioSources.Length == 0)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < _audioSources.Length; i++)
+            {
+                int index = (_nextAudioSource + i) % _audioSources.Length;
+                if (_audioSources[index] != null && !_audioSources[index].isPlaying)
+                {
+                    _nextAudioSource = (index + 1) % _audioSources.Length;
+                    return _audioSources[index];
+                }
+            }
+
+            AudioSource fallbackVoice = _audioSources[_nextAudioSource];
+            _nextAudioSource = (_nextAudioSource + 1) % _audioSources.Length;
+            fallbackVoice.Stop();
+            return fallbackVoice;
+        }
+
+        private void EmitBurst(Vector3 position, Color color)
+        {
+            if (burstPool == null || burstPool.Length == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < burstPool.Length; i++)
+            {
+                int index = (_nextBurst + i) % burstPool.Length;
+                ParticleSystem particleSystem = burstPool[index];
+                if (particleSystem == null)
+                {
+                    continue;
+                }
+
+                _nextBurst = (index + 1) % burstPool.Length;
+                particleSystem.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                particleSystem.transform.position = position;
+                ParticleSystem.MainModule main = particleSystem.main;
+                main.startColor = color;
+                particleSystem.Emit(12);
+                particleSystem.Play();
+                return;
+            }
+        }
+
+        private void FlashVignette(Color color, float duration, float opacity)
+        {
+            if (vignetteImage == null)
+            {
+                return;
+            }
+
+            _vignetteColor = color;
+            _vignetteDuration = Mathf.Max(0.01f, duration);
+            _vignetteRemaining = _vignetteDuration;
+            vignetteImage.color = new Color(color.r, color.g, color.b, Mathf.Clamp01(opacity));
+        }
+
+        private void ClearTransientFeedback()
+        {
+            _vignetteRemaining = 0f;
+            if (vignetteImage != null)
+            {
+                vignetteImage.color = new Color(1f, 1f, 1f, 0f);
+            }
+
+            if (_audioSources != null)
+            {
+                for (int i = 0; i < _audioSources.Length; i++)
+                {
+                    if (_audioSources[i] != null)
+                    {
+                        _audioSources[i].Stop();
+                    }
+                }
+            }
+
+            if (burstPool != null)
+            {
+                for (int i = 0; i < burstPool.Length; i++)
+                {
+                    if (burstPool[i] != null)
+                    {
+                        burstPool[i].Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                    }
+                }
+            }
+        }
+
+        private static Color GetImpactColor(TargetType targetType)
+        {
+            switch (targetType)
+            {
+                case TargetType.HostileDrone: return new Color(1f, 0.15f, 0.08f, 1f);
+                case TargetType.FriendlyUnit: return Color.red;
+                case TargetType.HoloDecoy: return new Color(1f, 0.64f, 0.05f, 1f);
+                case TargetType.DataCore: return Color.cyan;
+                default: return Color.white;
+            }
+        }
+    }
+}
