@@ -190,7 +190,12 @@ a new build to pick them up.
 The booth's values are also written down in [Docs/GameFeel.booth.json](Docs/GameFeel.booth.json), with how to put them
 back. A fresh clone gets the same values by itself.
 
-`GameFeel` on the `Game` object hands these to the components. If the asset is missing, each component uses its own
+**`Assets/Breach/Tuning/BoothAudio.asset`** does the same for sound: overall level, one level for each group, the limiter's
+ceiling and recovery, how far and how long the rest makes room, the number of voices and the highest pitch of a streak. The
+ceiling can be lowered but never raised above -1 dBFS. Its values are in [Docs/BoothAudio.booth.json](Docs/BoothAudio.booth.json).
+`verify_booth.ps1` checks that both files still equal the defaults in the code.
+
+`GameFeel` on the `Game` object hands the first set to the components. If the asset is missing, each component uses its own
 values, which are the same. If the combo window is changed, scores change with it: clear the leaderboard.
 
 Everything else is set on the components and prefabs (defaults come from the code, so change them there or in
@@ -292,7 +297,17 @@ time from room entry to a kill and are not comparable.
 `FeedbackManager` plays every cue through its `AudioSource`, synthesising any clip slot left empty, and
 drives hit-stop through `DualDoorBreach`. A kicked door lands with a short freeze, a low thump and splinters from
 `VFXPool`. It also puts `MasterLimiter` on the listener: the finished mix never goes
-above -1 dBFS, and anything quieter is left alone.
+above -1 dBFS, and anything quieter is left alone. Broken samples (not a number, or endless) become silence.
+
+The mix has five groups: SFX, weapons, breach bass, combo and ambient. They are made in code (`AudioMix`), not as a
+Unity AudioMixer asset, so a fresh clone has them without any set-up. On top of them:
+
+- **Making room:** a kicked door or a knockout turns the other groups down for about half a second, and a kill from five
+  in a row does the same, more lightly, to SFX and ambient. Enemy warnings and enemy shots are never turned down.
+- **Voices:** at most 12 sounds at a time, one on each voice. When they are all in use, the least important one gives way.
+- **Repeats:** the same sound does not start twice within 45 to 90 ms. That is shorter than the gun's 190 ms, so no shot goes
+  unheard.
+- **Streaks:** a kill is pitched higher up to seven in a row and then stays there, and from five the ring of the hit steps back.
 
 `SpectatorDisplayController` runs the crowd's screen. If a second monitor is connected when the game starts, it
 fills a second display Canvas and the player's screen stays clean. With one monitor the player gets a small
@@ -377,7 +392,7 @@ Assets/Scripts/Analytics reaction tracking, run summary, reaction bonus (plain C
 Assets/Scripts/Booth     spectator screen, map, crowd contracts, hype, headlines, raid report
 Assets/Scripts/UI, VFX, Feedback
 Assets/Editor            procedural art, prefabs, rooms and the scene builder
-Assets/Breach/Tuning     game feel settings, made by the scene builder
+Assets/Breach/Tuning     game feel and sound settings, made by the scene builder
 Assets/Breach/Shaders    hologram, camera grade and the single lamp pass
 Assets/Tests/PlayMode    runtime tests and the screenshot tours
 Tests                    PowerShell checks that run without Unity

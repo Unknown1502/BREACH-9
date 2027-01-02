@@ -220,11 +220,12 @@ namespace Breach.EditorTools
             Art.Set(feedback, "particleSource", Art.ShaderMat("ImpactBurst", "Particles/Standard Unlit"));
             // Lighter tint, so a kill does not wash out the fight.
             Art.Set(feedback, "vignetteOpacity", 0.16f);
+            Art.Set(feedback, "mix", Tuning<BoothAudioSettings>("BoothAudio"));
 
             Canvas hud = BuildHud(manager);
             BreachBoothBuilder.Build(game, manager, hud);
             var feel = game.AddComponent<GameFeel>();
-            Art.Set(feel, "settings", Tuning());
+            Art.Set(feel, "settings", Tuning<GameFeelSettings>("GameFeel"));
             Art.Set(feel, "tuned", new UnityEngine.Object[]
             {
                 breach, manager, controller, weapon, melee, feedback, hud.GetComponent<UIManager>(), hud.GetComponent<Breach.Booth.BoothHud>()
@@ -235,14 +236,14 @@ namespace Breach.EditorTools
         }
 
         // Made once and then left alone: it holds whatever has been tuned since.
-        private static GameFeelSettings Tuning()
+        private static T Tuning<T>(string name) where T : ScriptableObject
         {
-            const string path = "Assets/Breach/Tuning/GameFeel.asset";
-            var settings = AssetDatabase.LoadAssetAtPath<GameFeelSettings>(path);
+            string path = "Assets/Breach/Tuning/" + name + ".asset";
+            var settings = AssetDatabase.LoadAssetAtPath<T>(path);
             if (settings == null)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                settings = ScriptableObject.CreateInstance<GameFeelSettings>();
+                settings = ScriptableObject.CreateInstance<T>();
                 AssetDatabase.CreateAsset(settings, path);
             }
 

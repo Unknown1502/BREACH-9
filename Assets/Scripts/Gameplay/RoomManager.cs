@@ -65,6 +65,7 @@ namespace Breach.Gameplay
         private int _queued;
         private bool _combatEnabled;
         private bool _doorOpening;
+        private bool _doorInReach;
         private bool _exitHeld;
         private float _restScale = 1f;
 
@@ -80,7 +81,8 @@ namespace Breach.Gameplay
         public bool IsExitReady { get { return _armed != null && !_doorOpening; } }
         // Inside a populated room whose exit is not yet open.
         public bool IsFightOn { get { return _room != null && !_doorOpening && _armed == null && _combatEnabled; } }
-        public bool DoorChoiceAvailable { get; private set; }
+        // Over the moment a door is chosen, whichever script asks first.
+        public bool DoorChoiceAvailable { get { return _doorInReach && !_doorOpening; } }
         // Pressure from the house: how much of their usual pause enemies take between attacks.
         public float RestScale
         {
@@ -208,12 +210,12 @@ namespace Breach.Gameplay
 
         private void Update()
         {
-            DoorChoiceAvailable = false;
+            _doorInReach = false;
             if (IsExitReady)
             {
                 float depth = _armed.DepthOf(player.transform.position);
                 Vector3 local = _armed.transform.InverseTransformPoint(player.transform.position);
-                DoorChoiceAvailable = _armed.IsClosed && depth < 0f && depth > -DoorRange && Mathf.Abs(local.x) < 3.5f;
+                _doorInReach = _armed.IsClosed && depth < 0f && depth > -DoorRange && Mathf.Abs(local.x) < 3.5f;
             }
 
             breachController.DoorwayInRange = DoorChoiceAvailable;

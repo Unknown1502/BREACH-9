@@ -91,7 +91,14 @@ namespace Breach.Core
         // The Inspector keeps every value in its range. A file edited by hand may not.
         public void Clamp()
         {
-            foreach (FieldInfo field in typeof(GameFeelSettings).GetFields(BindingFlags.Public | BindingFlags.Instance))
+            KeepInRange(this);
+            comboHot = Mathf.Max(comboHot, comboWarm);
+            comboBlazing = Mathf.Max(comboBlazing, comboHot);
+        }
+
+        internal static void KeepInRange(ScriptableObject settings)
+        {
+            foreach (FieldInfo field in settings.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
             {
                 var range = (RangeAttribute)Attribute.GetCustomAttribute(field, typeof(RangeAttribute));
                 if (range == null)
@@ -101,17 +108,14 @@ namespace Breach.Core
 
                 if (field.FieldType == typeof(int))
                 {
-                    field.SetValue(this, Mathf.Clamp((int)field.GetValue(this), (int)range.min, (int)range.max));
+                    field.SetValue(settings, Mathf.Clamp((int)field.GetValue(settings), (int)range.min, (int)range.max));
                 }
                 else
                 {
-                    float value = (float)field.GetValue(this);
-                    field.SetValue(this, float.IsNaN(value) ? range.min : Mathf.Clamp(value, range.min, range.max));
+                    float value = (float)field.GetValue(settings);
+                    field.SetValue(settings, float.IsNaN(value) ? range.min : Mathf.Clamp(value, range.min, range.max));
                 }
             }
-
-            comboHot = Mathf.Max(comboHot, comboWarm);
-            comboBlazing = Mathf.Max(comboBlazing, comboHot);
         }
     }
 

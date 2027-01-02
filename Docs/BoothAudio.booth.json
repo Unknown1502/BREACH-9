@@ -1,0 +1,44 @@
+{
+  "what": "Backup of the sound settings BREACH-9 was tested with for the booth, January 2027.",
+  "from": "Assets/Breach/Tuning/BoothAudio.asset, which the scene builder makes and git does not hold.",
+  "freshClone": "Nothing to do. Setup makes the asset from the defaults in Assets/Scripts/Core/BoothAudioSettings.cs, and they equal these values.",
+  "restore": [
+    "The game does not read this file.",
+    "Open BoothAudio.asset in the Unity Inspector and type back the values that differ. Or close Unity and edit the same names in the .asset file with a text editor (true is written as 1, false as 0).",
+    "Then build the game again: a finished build keeps the values it was built with.",
+    "Deleting BoothAudio.asset and running the scene builder also brings all of them back."
+  ],
+  "toChangeTheDefaults": "Change BoothAudioSettings.cs, BoothAudio.asset and this file together. The scene builder never overwrites an existing asset.",
+  "values": {
+    "masterLevel": 0.7,
+    "sfxLevel": 1,
+    "weaponsLevel": 1,
+    "breachBassLevel": 1,
+    "comboLevel": 1,
+    "ambientLevel": 1,
+    "limiterCeiling": 0.89,
+    "limiterReleaseSeconds": 0.25,
+    "breachDuck": 0.35,
+    "comboDuck": 0.2,
+    "duckHoldSeconds": 0.12,
+    "duckReleaseSeconds": 0.35,
+    "maxVoices": 12,
+    "comboPitchMax": 1.35
+  },
+  "about": {
+    "masterLevel": { "group": "Levels", "min": 0, "max": 1, "note": "Everything together, before the limiter." },
+    "sfxLevel": { "group": "Levels", "min": 0, "max": 1 },
+    "weaponsLevel": { "group": "Levels", "min": 0, "max": 1 },
+    "breachBassLevel": { "group": "Levels", "min": 0, "max": 1, "note": "The door thump and the knockout. Turn this down first if a subwoofer booms." },
+    "comboLevel": { "group": "Levels", "min": 0, "max": 1, "note": "Hits, kills and everything else that tells the player how they are doing." },
+    "ambientLevel": { "group": "Levels", "min": 0, "max": 1, "note": "Siren, bell, chime and footsteps." },
+    "limiterCeiling": { "group": "Limiter", "min": 0.2, "max": 0.89, "note": "The loudest the game can ever get. 0.89 is -1 dB, 0.5 is -6 dB. It cannot be raised above 0.89." },
+    "limiterReleaseSeconds": { "group": "Limiter", "min": 0.05, "max": 1 },
+    "breachDuck": { "group": "Making room", "min": 0, "max": 0.6, "note": "How far the rest is turned down for a kicked door. 0 switches it off. Enemy warnings are never turned down." },
+    "comboDuck": { "group": "Making room", "min": 0, "max": 0.6, "note": "The same for a kill from five in a row, for effects and ambience only." },
+    "duckHoldSeconds": { "group": "Making room", "min": 0, "max": 0.5 },
+    "duckReleaseSeconds": { "group": "Making room", "min": 0.05, "max": 1 },
+    "maxVoices": { "group": "Voices", "min": 4, "max": 16, "note": "Sounds at the same time. When they are all in use the least important one gives way." },
+    "comboPitchMax": { "group": "Voices", "min": 1, "max": 1.8, "note": "The highest a kill is pitched in a long streak." }
+  }
+}

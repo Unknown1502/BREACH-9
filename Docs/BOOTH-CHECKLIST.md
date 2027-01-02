@@ -78,6 +78,9 @@ Measured with ____ m on a ____ inch screen.
 - [ ] **Someone standing 3 m away can talk without shouting during a fight.**
 - [ ] Gunshots, head shots, the ambush sting and the last-call bell can be told apart.
 - [ ] A shot that misses gives a dull tick, clearly different from a hit, and it does not get on your nerves.
+- [ ] The door kick is one short, heavy blow with splinters. It does not boom or rattle the speakers.
+- [ ] The rest dips briefly for the kick and comes back. Enemy warnings can still be heard right through it.
+- [ ] Five or more kills in a row: exciting, not shrill.
 - [ ] The alarm does not become tiring over three runs in a row.
 - [ ] No crackle or distortion at the loudest moment (Last Call with several hostiles).
 - [ ] Mark the volume setting on the speakers with tape.

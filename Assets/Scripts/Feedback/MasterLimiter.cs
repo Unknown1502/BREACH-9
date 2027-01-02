@@ -11,14 +11,21 @@ namespace Breach.Feedback
     {
         // One decibel below full scale: converters can overshoot between samples.
         public const float Ceiling = 0.89f;
-        private const float ReleaseSeconds = 0.25f;
 
+        private float _ceiling = Ceiling;
         private float _gain = 1f;
         private float _release;
 
         private void Awake()
         {
-            _release = 1f / (ReleaseSeconds * AudioSettings.outputSampleRate);
+            Configure(Ceiling, 0.25f);
+        }
+
+        // The ceiling can be set lower, never higher.
+        public void Configure(float ceiling, float releaseSeconds)
+        {
+            _ceiling = Mathf.Clamp(ceiling, 0.01f, Ceiling);
+            _release = 1f / (Mathf.Max(0.01f, releaseSeconds) * AudioSettings.outputSampleRate);
         }
 
         private void OnAudioFilterRead(float[] data, int channels)
@@ -35,6 +42,13 @@ namespace Breach.Feedback
                 for (int c = 0; c < channels; c++)
                 {
                     float level = data[i + c] < 0f ? -data[i + c] : data[i + c];
+                    // Not a number, or endless: one such sample could damage a speaker, and would never fade.
+                    if (!(level <= float.MaxValue))
+                    {
+                        data[i + c] = 0f;
+                        continue;
+                    }
+
                     if (level > peak)
                     {
                         peak = level;
@@ -48,9 +62,9 @@ namespace Breach.Feedback
                 }
 
                 // Down at once, so that not one sample gets past.
-                if (peak * gain > Ceiling)
+                if (peak * gain > _ceiling)
                 {
-                    gain = Ceiling / peak;
+                    gain = _ceiling / peak;
                 }
 
                 if (gain < 1f)

@@ -11,7 +11,11 @@ namespace Breach.Feedback
     [DisallowMultipleComponent]
     public sealed class FeedbackManager : MonoBehaviour, IFeelTuned
     {
-        private const int AudioVoiceCount = 6;
+        // The player's own sounds and the HUD's, then those that come from somewhere in the room.
+        private const int OwnVoiceCount = 8;
+        private const int VoiceCount = 16;
+        private const int LongStreak = 5;
+        private const float KillCoversHitSeconds = 0.03f;
         private const int DefaultBurstPoolSize = 6;
 
         [SerializeField] private DualDoorBreach breachController;
@@ -27,7 +31,7 @@ namespace Breach.Feedback
         [SerializeField] private AudioClip fallbackChimeClip;
         [SerializeField, Range(0f, 0.1f)] private float hitStopSeconds = 0.03f;
         [SerializeField, Range(0f, 0.1f)] private float doorHitStopSeconds = 0.06f;
-        [SerializeField, Range(0f, 1f)] private float audioVolume = 0.7f;
+        [SerializeField] private BoothAudioSettings mix;
         [SerializeField, Range(0f, 1f)] private float missTickVolume = 0.6f;
         // From this many kills in a row the HUD lights the edge in gold; green on top of that makes mud.
         [SerializeField, Min(2)] private int streakFrom = 3;
@@ -39,14 +43,17 @@ namespace Breach.Feedback
         [SerializeField] private Image vignetteImage;
 
         private readonly List<AudioClip> _generatedClips = new List<AudioClip>();
-        private AudioSource[] _audioSources;
-        private readonly Dictionary<AudioCue, AudioClip> _extraClips = new Dictionary<AudioCue, AudioClip>();
-        private readonly Dictionary<AudioCue, float> _lastPlayed = new Dictionary<AudioCue, float>();
-        private readonly AudioSource[] _spatialVoices = new AudioSource[SpatialVoiceCount];
-        private int _nextSpatialVoice;
-        private const int SpatialVoiceCount = 10;
-        // The same sound stacked twice in a few frames only gets louder, not clearer.
-        private const float CueRepeatSeconds = 0.045f;
+        private readonly Voice[] _voices = new Voice[VoiceCount];
+        private AudioClip[] _clips;
+        // Two for each cue: the player's own, and out in the room.
+        private float[] _lastPlayed;
+        private float _lastKill = -1f;
+        private int _lastStreak;
+        private Duck _breachDuck;
+        private Duck _comboDuck;
+        private BoothAudioSettings _mix;
+        private BoothAudioSettings _ownMix;
+        private MasterLimiter _limiter;
         private GameObject _generatedVoiceRoot;
         private GameObject _generatedBurstRoot;
         private GameObject _generatedVignetteRoot;
@@ -58,9 +65,50 @@ namespace Breach.Feedback
         private Color _vignetteColor;
         private float _vignetteRemaining;
         private float _vignetteDuration;
-        private int _nextAudioSource;
         private int _nextBurst;
         private bool _ownsAudioSource;
+
+        private struct Voice
+        {
+            public AudioSource Source;
+            public AudioCue Cue;
+            public float Level;
+            public float Started;
+        }
+
+        public BoothAudioSettings Mix { get { return mix; } }
+
+        // Null brings back the values from the code.
+        public void UseMix(BoothAudioSettings settings)
+        {
+            if (_mix != null)
+            {
+                _mix.OnChanged -= ApplyMix;
+            }
+
+            if (settings == null)
+            {
+                _ownMix = _ownMix != null ? _ownMix : ScriptableObject.CreateInstance<BoothAudioSettings>();
+                settings = _ownMix;
+            }
+
+            settings.Clamp();
+            _mix = settings;
+            _mix.OnChanged += ApplyMix;
+            _breachDuck.Clear();
+            _comboDuck.Clear();
+            ApplyMix();
+        }
+
+        private void ApplyMix()
+        {
+            if (_limiter != null)
+            {
+                _limiter.Configure(_mix.limiterCeiling, _mix.limiterReleaseSeconds);
+            }
+
+            SetVolumes();
+        }
 
         public void ApplyFeel(GameFeelSettings settings)
         {
@@ -138,6 +186,9 @@ namespace Breach.Feedback
 
         private void Update()
         {
+            _breachDuck.Tick(Time.unscaledDeltaTime);
+            _comboDuck.Tick(Time.unscaledDeltaTime);
+            SetVolumes();
             if (_vignetteRemaining <= 0f || vignetteImage == null)
             {
                 return;
@@ -150,6 +201,16 @@ namespace Breach.Feedback
 
         private void OnDestroy()
         {
+            if (_mix != null)
+            {
+                _mix.OnChanged -= ApplyMix;
+            }
+
+            if (_ownMix != null)
+            {
+                Destroy(_ownMix);
+            }
+
             if (_generatedVignetteRoot == null && vignetteImage != null)
             {
                 vignetteImage.sprite = _originalVignetteSprite;
@@ -209,37 +270,35 @@ namespace Breach.Feedback
             }
 
             AudioListener listener = FindObjectOfType<AudioListener>();
-            if (listener != null && listener.GetComponent<MasterLimiter>() == null)
+            if (listener != null)
             {
-                listener.gameObject.AddComponent<MasterLimiter>();
+                _limiter = listener.GetComponent<MasterLimiter>();
+                if (_limiter == null)
+                {
+                    _limiter = listener.gameObject.AddComponent<MasterLimiter>();
+                }
             }
 
             ConfigureAudioSource(audioSource);
-            _audioSources = new AudioSource[AudioVoiceCount];
-            _audioSources[0] = audioSource;
+            _voices[0].Source = audioSource;
             _generatedVoiceRoot = new GameObject("BREACH-9 Audio Voices");
             _generatedVoiceRoot.transform.SetParent(transform, false);
 
-            for (int i = 1; i < _audioSources.Length; i++)
+            for (int i = 1; i < VoiceCount; i++)
             {
-                GameObject voiceObject = new GameObject("Voice " + i);
+                GameObject voiceObject = new GameObject((i < OwnVoiceCount ? "Voice " : "World Voice ") + i);
                 voiceObject.transform.SetParent(_generatedVoiceRoot.transform, false);
                 AudioSource voice = voiceObject.AddComponent<AudioSource>();
                 ConfigureAudioSource(voice);
-                _audioSources[i] = voice;
-            }
+                if (i >= OwnVoiceCount)
+                {
+                    voice.spatialBlend = 1f;
+                    voice.rolloffMode = AudioRolloffMode.Linear;
+                    voice.minDistance = 2.5f;
+                    voice.maxDistance = 32f;
+                }
 
-            for (int i = 0; i < SpatialVoiceCount; i++)
-            {
-                GameObject voiceObject = new GameObject("World Voice " + i);
-                voiceObject.transform.SetParent(_generatedVoiceRoot.transform, false);
-                AudioSource voice = voiceObject.AddComponent<AudioSource>();
-                ConfigureAudioSource(voice);
-                voice.spatialBlend = 1f;
-                voice.rolloffMode = AudioRolloffMode.Linear;
-                voice.minDistance = 2.5f;
-                voice.maxDistance = 32f;
-                _spatialVoices[i] = voice;
+                _voices[i].Source = voice;
             }
 
             doorBreachClip = EnsureClip(doorBreachClip, AudioCue.DoorBreach, null);
@@ -249,13 +308,25 @@ namespace Breach.Feedback
             penaltyClip = EnsureClip(penaltyClip, AudioCue.Penalty, fallbackClickClip);
             objectiveSecuredClip = EnsureClip(objectiveSecuredClip, AudioCue.ObjectiveSecured, fallbackChimeClip);
             // Made now rather than when first heard, which would be in the middle of a fight.
-            foreach (AudioCue cue in Enum.GetValues(typeof(AudioCue)))
+            Array cues = Enum.GetValues(typeof(AudioCue));
+            _clips = new AudioClip[cues.Length];
+            _lastPlayed = new float[cues.Length * 2];
+            foreach (AudioCue cue in cues)
             {
-                if (cue > AudioCue.ObjectiveSecured && !_extraClips.ContainsKey(cue))
+                _lastPlayed[(int)cue * 2] = _lastPlayed[(int)cue * 2 + 1] = -1f;
+                switch (cue)
                 {
-                    _extraClips.Add(cue, EnsureClip(null, cue, null));
+                    case AudioCue.DoorBreach: _clips[(int)cue] = doorBreachClip; break;
+                    case AudioCue.SlowMotionEnter: _clips[(int)cue] = slowMotionEnterClip; break;
+                    case AudioCue.SlowMotionExit: _clips[(int)cue] = slowMotionExitClip; break;
+                    case AudioCue.HostileNeutralized: _clips[(int)cue] = hostileNeutralizedClip; break;
+                    case AudioCue.Penalty: _clips[(int)cue] = penaltyClip; break;
+                    case AudioCue.ObjectiveSecured: _clips[(int)cue] = objectiveSecuredClip; break;
+                    default: _clips[(int)cue] = EnsureClip(null, cue, null); break;
                 }
             }
+
+            UseMix(mix);
         }
 
         private void InitializeBurstPool()
@@ -421,6 +492,8 @@ namespace Breach.Feedback
             switch (cue)
             {
                 case AudioCue.Footstep: return 0.45f;
+                // Above the rest, which is turned down for it.
+                case AudioCue.DoorKick: return 1.25f;
                 case AudioCue.HitTick: return 0.7f;
                 case AudioCue.ShellDrop: return 0.6f;
                 case AudioCue.Ricochet: return 0.7f;
@@ -444,7 +517,8 @@ namespace Breach.Feedback
 
         private void HandleDoorKicked()
         {
-            PlayCue(AudioCue.DoorBreach);
+            // The leaves swinging open are only the background to the boot.
+            PlayCue(AudioCue.DoorBreach, 1, 0.3f);
             Sfx.Play(AudioCue.DoorKick);
             FlashVignette(Color.cyan, vignetteFadeSeconds, vignetteOpacity);
             breachController.RequestHitStop(doorHitStopSeconds);
@@ -531,82 +605,192 @@ namespace Breach.Feedback
             ClearTransientFeedback();
         }
 
-        private void PlayCue(AudioCue cue, int combo = 1)
+        private void PlayCue(AudioCue cue, int combo = 1, float level = 1f)
         {
-            AudioClip clip;
-            switch (cue)
-            {
-                case AudioCue.DoorBreach: clip = doorBreachClip; break;
-                case AudioCue.SlowMotionEnter: clip = slowMotionEnterClip; break;
-                case AudioCue.SlowMotionExit: clip = slowMotionExitClip; break;
-                case AudioCue.HostileNeutralized: clip = hostileNeutralizedClip; break;
-                case AudioCue.Penalty: clip = penaltyClip; break;
-                case AudioCue.ObjectiveSecured: clip = objectiveSecuredClip; break;
-                default:
-                    if (!_extraClips.TryGetValue(cue, out clip))
-                    {
-                        clip = EnsureClip(null, cue, null);
-                        _extraClips.Add(cue, clip);
-                    }
-
-                    break;
-            }
-
+            AudioClip clip = _clips[(int)cue];
+            bool world = Sfx.Position.HasValue;
+            int heard = (int)cue * 2 + (world ? 1 : 0);
             float now = Time.realtimeSinceStartup;
-            if (_lastPlayed.TryGetValue(cue, out float last) && now - last < CueRepeatSeconds)
+            if (clip == null || now - _lastPlayed[heard] < AudioMix.Cooldown(cue))
             {
                 return;
             }
 
-            _lastPlayed[cue] = now;
-            if (Sfx.Position.HasValue)
+            _lastPlayed[heard] = now;
+            if (cue == AudioCue.DoorKick || cue == AudioCue.Knockout)
             {
-                // Positional sounds tell the player where an attack or hit is.
-                AudioSource world = _spatialVoices[_nextSpatialVoice];
-                _nextSpatialVoice = (_nextSpatialVoice + 1) % SpatialVoiceCount;
-                if (world != null && clip != null)
+                _breachDuck.Trigger(_mix.breachDuck, _mix.duckHoldSeconds, _mix.duckReleaseSeconds);
+            }
+            else if (cue == AudioCue.HostileNeutralized)
+            {
+                _lastKill = now;
+                // The combo is what the next kill is worth: one more than the kills so far.
+                _lastStreak = combo - 1;
+                if (_lastStreak >= LongStreak)
                 {
-                    world.transform.position = Sfx.Position.Value;
-                    world.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
-                    world.PlayOneShot(clip, audioVolume * Loudness(cue));
+                    _comboDuck.Trigger(_mix.comboDuck, _mix.duckHoldSeconds, _mix.duckReleaseSeconds);
+                }
+            }
+            else if ((cue == AudioCue.Headshot || cue == AudioCue.HitTick) && now - _lastKill < KillCoversHitSeconds)
+            {
+                // The kill was announced a moment ago, by the same bullet.
+                level *= HitLevel(_lastStreak);
+            }
+
+            int index = TakeVoice(world ? OwnVoiceCount : 0, world ? VoiceCount : OwnVoiceCount, AudioMix.Priority(cue));
+            if (index >= 0)
+            {
+                _voices[index].Cue = cue;
+                _voices[index].Level = level * Loudness(cue);
+                _voices[index].Started = now;
+                AudioSource voice = _voices[index].Source;
+                voice.clip = clip;
+                voice.pitch = cue == AudioCue.HostileNeutralized
+                    ? KillPitch(combo - 1, _mix.comboPitchMax)
+                    : (cue == AudioCue.Footstep || cue == AudioCue.Gunshot ? UnityEngine.Random.Range(0.94f, 1.06f) : 1f);
+                if (world)
+                {
+                    // Positional sounds tell the player where an attack or hit is.
+                    voice.transform.position = Sfx.Position.Value;
+                    voice.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
                 }
 
-                return;
+                voice.volume = Volume(index);
+                voice.Play();
             }
 
-            AudioSource voice = GetAvailableAudioSource();
-            if (voice == null || clip == null)
-            {
-                return;
-            }
-
-            voice.pitch = cue == AudioCue.HostileNeutralized
-                ? Mathf.Clamp(0.9f + Mathf.Max(0, combo - 1) * 0.065f, 0.8f, 1.8f)
-                : (cue == AudioCue.Footstep || cue == AudioCue.Gunshot ? UnityEngine.Random.Range(0.94f, 1.06f) : 1f);
-            voice.PlayOneShot(clip, audioVolume * Loudness(cue));
+            SetVolumes();
         }
 
-        private AudioSource GetAvailableAudioSource()
+        // A kill is pitched higher the longer the streak, up to a point: beyond it the sound only gets sharper.
+        public static float KillPitch(int streak, float highest)
         {
-            if (_audioSources == null || _audioSources.Length == 0)
+            return Mathf.Min(0.9f + Mathf.Max(0, streak) * 0.065f, highest);
+        }
+
+        // In a streak the kill does the talking. Its hit, which rings far higher, steps back.
+        public static float HitLevel(int streak)
+        {
+            return streak >= LongStreak ? 0.7f : 1f;
+        }
+
+        public float BusGain(AudioBus bus)
+        {
+            float gain = BusLevel(bus);
+            if (bus != AudioBus.BreachBass)
             {
-                return null;
+                gain *= _breachDuck.Gain;
             }
 
-            for (int i = 0; i < _audioSources.Length; i++)
+            if (bus == AudioBus.Sfx || bus == AudioBus.Ambient)
             {
-                int index = (_nextAudioSource + i) % _audioSources.Length;
-                if (_audioSources[index] != null && !_audioSources[index].isPlaying)
+                gain *= _comboDuck.Gain;
+            }
+
+            return gain;
+        }
+
+        private float BusLevel(AudioBus bus)
+        {
+            switch (bus)
+            {
+                case AudioBus.Weapons: return _mix.weaponsLevel;
+                case AudioBus.BreachBass: return _mix.breachBassLevel;
+                case AudioBus.Combo: return _mix.comboLevel;
+                case AudioBus.Ambient: return _mix.ambientLevel;
+                default: return _mix.sfxLevel;
+            }
+        }
+
+        private float Volume(int index)
+        {
+            AudioCue cue = _voices[index].Cue;
+            AudioBus bus = AudioMix.BusOf(cue);
+            return _mix.masterLevel * _voices[index].Level * (AudioMix.IsWarning(cue) ? BusLevel(bus) : BusGain(bus));
+        }
+
+        private void SetVolumes()
+        {
+            for (int i = 0; i < VoiceCount; i++)
+            {
+                if (_voices[i].Source.isPlaying)
                 {
-                    _nextAudioSource = (index + 1) % _audioSources.Length;
-                    return _audioSources[index];
+                    _voices[i].Source.volume = Volume(i);
                 }
             }
+        }
 
-            AudioSource fallbackVoice = _audioSources[_nextAudioSource];
-            _nextAudioSource = (_nextAudioSource + 1) % _audioSources.Length;
-            fallbackVoice.Stop();
-            return fallbackVoice;
+        public int ActiveVoices
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < VoiceCount; i++)
+                {
+                    count += _voices[i].Source.isPlaying ? 1 : 0;
+                }
+
+                return count;
+            }
+        }
+
+        public int VoicesOf(AudioCue cue)
+        {
+            int count = 0;
+            for (int i = 0; i < VoiceCount; i++)
+            {
+                count += _voices[i].Cue == cue && _voices[i].Source.isPlaying ? 1 : 0;
+            }
+
+            return count;
+        }
+
+        // A free voice between two places in the pool. With none free, or too many in use, the least important
+        // sound makes way, the oldest of them first. -1 when everything playing matters more than the new one.
+        private int TakeVoice(int from, int to, int priority)
+        {
+            int free = -1;
+            int active = 0;
+            int least = -1;
+            int leastHere = -1;
+            for (int i = 0; i < VoiceCount; i++)
+            {
+                bool here = i >= from && i < to;
+                if (!_voices[i].Source.isPlaying)
+                {
+                    free = here && free < 0 ? i : free;
+                    continue;
+                }
+
+                active++;
+                least = Lesser(least, i);
+                leastHere = here ? Lesser(leastHere, i) : leastHere;
+            }
+
+            if (free >= 0 && active < _mix.maxVoices)
+            {
+                return free;
+            }
+
+            int loser = free >= 0 ? least : leastHere;
+            if (loser < 0 || AudioMix.Priority(_voices[loser].Cue) > priority)
+            {
+                return -1;
+            }
+
+            _voices[loser].Source.Stop();
+            return free >= 0 ? free : loser;
+        }
+
+        private int Lesser(int a, int b)
+        {
+            if (a < 0)
+            {
+                return b;
+            }
+
+            int difference = AudioMix.Priority(_voices[a].Cue) - AudioMix.Priority(_voices[b].Cue);
+            return difference < 0 || (difference == 0 && _voices[a].Started <= _voices[b].Started) ? a : b;
         }
 
         private void EmitBurst(Vector3 position, Color color)
@@ -657,14 +841,13 @@ namespace Breach.Feedback
                 vignetteImage.color = new Color(1f, 1f, 1f, 0f);
             }
 
-            if (_audioSources != null)
+            _breachDuck.Clear();
+            _comboDuck.Clear();
+            for (int i = 0; i < VoiceCount; i++)
             {
-                for (int i = 0; i < _audioSources.Length; i++)
+                if (_voices[i].Source != null)
                 {
-                    if (_audioSources[i] != null)
-                    {
-                        _audioSources[i].Stop();
-                    }
+                    _voices[i].Source.Stop();
                 }
             }
 

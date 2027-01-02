@@ -31,4 +31,30 @@ foreach ($file in $booth) {
     }
 }
 
-Write-Output 'Booth static contracts passed: offline, subscriptions paired, scoring untouched.'
+# The written-down settings have to equal the defaults in the code, which is what a fresh clone gets.
+foreach ($pair in @(@('GameFeel', 33), @('BoothAudio', 14))) {
+    $name = $pair[0]
+    $code = [System.IO.File]::ReadAllText((Join-Path $projectRoot "Assets\Scripts\Core\${name}Settings.cs"))
+    $values = (Get-Content (Join-Path $projectRoot "Docs\$name.booth.json") -Raw | ConvertFrom-Json).values
+    $fields = [regex]::Matches($code, 'public (?:float|int|bool) (\w+) = ([\w.]+);')
+    if ($fields.Count -ne $pair[1] -or @($values.PSObject.Properties).Count -ne $pair[1]) {
+        throw "$name should hold $($pair[1]) settings: the code has $($fields.Count), Docs\$name.booth.json $(@($values.PSObject.Properties).Count)."
+    }
+
+    foreach ($field in $fields) {
+        $setting = $field.Groups[1].Value
+        $default = $field.Groups[2].Value -replace '(?<=\d)f$', ''
+        if ($default -eq 'true' -or $default -eq 'false') {
+            $same = $values.$setting -eq ($default -eq 'true')
+        }
+        else {
+            $same = $null -ne $values.$setting -and [double]$values.$setting -eq [double]::Parse($default, [cultureinfo]::InvariantCulture)
+        }
+
+        if (-not $same) {
+            throw "$setting is $default in ${name}Settings.cs but $($values.$setting) in Docs\$name.booth.json."
+        }
+    }
+}
+
+Write-Output 'Booth static contracts passed: offline, subscriptions paired, scoring untouched, 33 + 14 settings as written down.'

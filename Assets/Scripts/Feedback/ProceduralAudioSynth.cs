@@ -276,21 +276,28 @@ namespace Breach.Feedback
 
         private static float CreateBreachSample(float progress, float time, ref uint noiseState)
         {
-            float envelope = (1f - progress) * (1f - progress);
-            float thump = (float)Math.Sin(2.0 * Math.PI * (48f - 18f * progress) * time) *
-                          (float)Math.Exp(-progress * 13f) * 0.9f;
-            float noise = NextNoise(ref noiseState) * progress * (1f - progress) * 1.7f;
-            return (thump + noise) * envelope;
+            // The bass comes first and leaves quickly; a little creaking follows it.
+            float phase = 2f * (float)Math.PI * (52f * time + 34f * (1f - (float)Math.Exp(-time * 22f)) / 22f);
+            float thump = ((float)Math.Sin(phase) + 0.35f * (float)Math.Sin(phase * 2f)) * (float)Math.Exp(-time * 17f) * 0.64f;
+            float wood = (float)Math.Exp(-time * 70f) * 0.2f + (float)Math.Exp(-time * 12f) * 0.05f;
+            return (thump + NextNoise(ref noiseState) * wood) * (1f - progress);
         }
 
-        // A boot through a locked door: a bass thump that drops from 95 to 45 Hz under a crack of wood.
+        // A boot through a locked door: a short bass thump that drops to 48 Hz, and wood that splits in four cracks.
         // The phase is the integral of the pitch, and the overtone is what small speakers can play of it.
         private static float CreateDoorKickSample(float progress, float time, ref uint noiseState)
         {
-            float phase = 2f * (float)Math.PI * (45f * time + 50f * (1f - (float)Math.Exp(-time * 16f)) / 16f);
-            float thump = ((float)Math.Sin(phase) + 0.4f * (float)Math.Sin(phase * 2f)) * (float)Math.Exp(-time * 6f) * 0.8f;
-            float crack = (float)Math.Exp(-time * 60f) * 0.75f + (float)Math.Exp(-time * 13f) * 0.13f;
-            return (thump + NextNoise(ref noiseState) * crack) * (1f - progress);
+            float phase = 2f * (float)Math.PI * (48f * time + 62f * (1f - (float)Math.Exp(-time * 24f)) / 24f);
+            float thump = ((float)Math.Sin(phase) + 0.4f * (float)Math.Sin(phase * 2f)) * (float)Math.Exp(-time * 13f) * 0.8f;
+            float crack = Splinter(time, 0f) * 0.9f + Splinter(time, 0.024f) * 0.63f +
+                          Splinter(time, 0.051f) * 0.5f + Splinter(time, 0.086f) * 0.32f;
+            // Rounded off rather than cut off: dense and heavy, and never past full scale.
+            return (float)Math.Tanh(1.8f * (thump + NextNoise(ref noiseState) * crack)) * 0.93f * (1f - progress);
+        }
+
+        private static float Splinter(float time, float at)
+        {
+            return time < at ? 0f : (float)Math.Exp(-(time - at) * 150f);
         }
 
         // Lights out: the blow, and a tone that sinks away under it.

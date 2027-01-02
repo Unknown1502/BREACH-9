@@ -42,6 +42,9 @@ Tell the visitor: **WASD to move, mouse to aim and fire, Q to kick the door, R t
 - **There is no mute key in the game.** Mute with the Windows volume, the keyboard's mute key or the speakers.
 - A limiter inside the game keeps the loudest moments from distorting. It does **not** keep the speakers at a safe
   volume: you set that.
+- **On a PA or with a subwoofer:** start with the speakers all the way down and bring them up while someone kicks doors with Q.
+  That is the heaviest sound in the game. If the door booms, turn the bass down on the speakers first.
+- It is normal that other sounds dip for a moment when a door is kicked in or a streak reaches five.
 - Set it once: Windows at 50%, then raise the speakers until a gunshot is exciting but comfortable at the player's seat
   and someone 3 m away can talk normally. Mark the knob with tape. Start low if anyone wears headphones.
 - **Crackle or distortion?** Turn the speakers' own volume down first. If it still crackles when quiet, check the cable,
