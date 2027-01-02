@@ -40,6 +40,21 @@ namespace Breach.Core
             }
 
             _filePath = filePath;
+            WarmUp();
+        }
+
+        // The serializer builds itself on first use, which froze the game for a third of a second
+        // each on the first save and the first read. Going through it here puts that in loading.
+        private void WarmUp()
+        {
+            LeaderboardDocument sample = new LeaderboardDocument();
+            sample.entries.Add(new LeaderboardEntry { playerTag = DefaultPlayerTag, avgReactionMs = 0.5d, timestamp = string.Empty });
+            using (MemoryStream stream = new MemoryStream())
+            {
+                _serializer.WriteObject(stream, sample);
+                stream.Position = 0L;
+                _serializer.ReadObject(stream);
+            }
         }
 
         public List<LeaderboardEntry> GetTopEntries()
@@ -236,7 +251,7 @@ namespace Breach.Core
                     return scoreOrder;
                 }
 
-                int reactionOrder = left.avgReactionMs.CompareTo(right.avgReactionMs);
+                int reactionOrder = TieReaction(left).CompareTo(TieReaction(right));
                 if (reactionOrder != 0)
                 {
                     return reactionOrder;
@@ -250,6 +265,12 @@ namespace Breach.Core
             {
                 entries.RemoveRange(MaximumEntries, entries.Count - MaximumEntries);
             }
+        }
+
+        // 0 is saved when a run had too few responses to average, so it ranks behind any real time.
+        private static double TieReaction(LeaderboardEntry entry)
+        {
+            return entry.avgReactionMs > 0d ? entry.avgReactionMs : double.MaxValue;
         }
 
         private static LeaderboardEntry Clone(LeaderboardEntry entry)

@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
 $playerPath = Join-Path $projectRoot 'Assets\Scripts\Player\PlayerController.cs'
 $breachPath = Join-Path $projectRoot 'Assets\Scripts\Core\DualDoorBreach.cs'
+$weaponPath = Join-Path $projectRoot 'Assets\Scripts\Player\PlayerWeapon.cs'
 
 if (-not (Test-Path $playerPath)) {
     throw "R1 source contract failed: missing $playerPath"
@@ -13,6 +14,7 @@ if (-not (Test-Path $breachPath)) {
 
 $player = Get-Content -Raw $playerPath
 $breach = Get-Content -Raw $breachPath
+$weapon = Get-Content -Raw $weaponPath
 
 function Assert-SourceContract {
     param(
@@ -30,9 +32,9 @@ Assert-SourceContract $player 'Cursor\.lockState\s*=\s*locked\s*\?\s*CursorLockM
 Assert-SourceContract $player 'Cursor\.visible\s*=\s*!locked' 'R1 cursor visibility'
 Assert-SourceContract $player 'Input\.GetKeyDown\s*\(\s*KeyCode\.Escape' 'R1 Escape input'
 Assert-SourceContract $player 'Input\.GetMouseButtonDown\s*\(\s*0\s*\)' 'R1 left click'
-Assert-SourceContract $player 'ViewportPointToRay\s*\(\s*new\s+Vector3\s*\(\s*0\.5f\s*,\s*0\.5f' 'R1 center ray'
-Assert-SourceContract $player 'Physics\.Raycast' 'R1 hitscan'
-Assert-SourceContract $player 'Debug\.DrawLine' 'R1 tracer'
+Assert-SourceContract $weapon 'ViewportPointToRay\s*\(\s*new\s+Vector3\s*\(\s*0\.5f\s*,\s*0\.5f' 'R1 center ray'
+Assert-SourceContract $weapon 'Physics\.Raycast' 'R1 hitscan'
+Assert-SourceContract $weapon 'Debug\.DrawLine' 'R1 tracer'
 
 Assert-SourceContract $breach 'enum\s+EntryType' 'R2 entry enum'
 Assert-SourceContract $breach 'event\s+Action\s*<\s*EntryType\s*>\s+OnBreachComplete' 'R2 completion event'

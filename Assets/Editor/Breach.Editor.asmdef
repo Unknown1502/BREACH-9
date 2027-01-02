@@ -1,0 +1,6 @@
+{
+    "name": "Breach.Editor",
+    "references": [ "Breach.Runtime", "Unity.TextMeshPro", "UnityEngine.UI" ],
+    "includePlatforms": [ "Editor" ],
+    "autoReferenced": true
+}

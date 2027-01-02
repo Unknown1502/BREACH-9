@@ -14,11 +14,15 @@ namespace Breach.Core
     {
         public const float StartingTimeSeconds = 60f;
         public const float AutoResetSeconds = 15f;
+        public const long KillBasePoints = 250L;
+        public const long RoomClearBasePoints = 500L;
+        public const long LootBasePoints = 300L;
 
         private double _reactionTimeTotalMs;
         private int _reactionCount;
         private int _successfulHits;
         private bool _roomClearPending;
+        private bool _timerHeld;
 
         public GameState State { get; private set; }
         public float TimeRemaining { get; private set; }
@@ -32,6 +36,33 @@ namespace Breach.Core
         public int HostileHits { get; private set; }
         public float EntryMultiplier { get; private set; }
         public float EndScreenSecondsRemaining { get; private set; }
+        public float ComboTimeRemaining { get; private set; }
+        public long LastAward { get; private set; }
+        public long ContractBonusPaid { get; private set; }
+        // The run ended with a blow, not with the clock, and this much was still on it.
+        public bool KnockedOut { get; private set; }
+        public float SecondsLeft { get; private set; }
+
+        // Booth tuning. These survive Reset() on purpose.
+        public float ComboWindowSeconds { get; set; }
+        public float MaximumTimeSeconds { get; set; }
+        public long HeadshotBonus { get; set; }
+
+        public int Kills
+        {
+            get { return HostileHits; }
+        }
+
+        // Combo is the multiplier the NEXT kill earns, so the chain achieved is one less.
+        public int BestChain
+        {
+            get { return BestCombo - 1; }
+        }
+
+        public int Chain
+        {
+            get { return Combo - 1; }
+        }
 
         public double AverageReactionMs
         {
@@ -45,6 +76,9 @@ namespace Breach.Core
 
         public RunState()
         {
+            ComboWindowSeconds = 4f;
+            MaximumTimeSeconds = 90f;
+            HeadshotBonus = 100L;
             Reset();
         }
 
@@ -102,24 +136,15 @@ namespace Breach.Core
             switch (targetType)
             {
                 case TargetType.HostileDrone:
-                    TotalScore += CalculateScore(250L, Combo, EntryMultiplier);
-                    Combo++;
-                    BestCombo = Math.Max(BestCombo, Combo);
-                    HostileHits++;
-                    if (reactionMs >= 0L)
-                    {
-                        _reactionTimeTotalMs += reactionMs;
-                        _reactionCount++;
-                    }
-                    AddTime(2f);
+                    ApplyKill(false, reactionMs);
                     return true;
                 case TargetType.FriendlyUnit:
-                    Combo = 1;
+                    BreakCombo();
                     FriendlyFireCount++;
                     AddTime(-3f);
                     return true;
                 case TargetType.HoloDecoy:
-                    Combo = 1;
+                    BreakCombo();
                     DecoyCount++;
                     AddTime(-1f);
                     return true;
@@ -130,6 +155,115 @@ namespace Breach.Core
             }
         }
 
+        // A confirmed death, by any means. Accuracy is tracked separately by RegisterHit.
+        public bool RegisterKill(bool headshot, long reactionMs)
+        {
+            if (State != GameState.Playing)
+            {
+                return false;
+            }
+
+            ApplyKill(headshot, reactionMs);
+            return true;
+        }
+
+        public void RegisterHit()
+        {
+            if (State == GameState.Playing && _successfulHits < ShotsFired)
+            {
+                _successfulHits++;
+            }
+        }
+
+        public bool RegisterLoot()
+        {
+            if (State != GameState.Playing)
+            {
+                return false;
+            }
+
+            LastAward = CalculateScore(LootBasePoints, 1, EntryMultiplier);
+            TotalScore += LastAward;
+            return true;
+        }
+
+        // The crowd contract's bonus: flat, and paid at most once a run.
+        public bool RegisterContractBonus(long points)
+        {
+            if (State != GameState.Playing || points <= 0L || ContractBonusPaid > 0L)
+            {
+                return false;
+            }
+
+            ContractBonusPaid = points;
+            TotalScore += points;
+            return true;
+        }
+
+        // Flat points beside the kill score: no combo, no multiplier.
+        public bool RegisterReactionBonus(long points)
+        {
+            if (State != GameState.Playing || points <= 0L)
+            {
+                return false;
+            }
+
+            TotalScore += points;
+            return true;
+        }
+
+        public void HoldTimer()
+        {
+            _timerHeld = true;
+        }
+
+        public void ReleaseTimer()
+        {
+            _timerHeld = false;
+        }
+
+        public void EndRun()
+        {
+            EndRun(false);
+        }
+
+        public void EndRun(bool knockedOut)
+        {
+            if (State == GameState.Playing)
+            {
+                KnockedOut = knockedOut;
+                EnterEndScreen();
+            }
+        }
+
+        private void ApplyKill(bool headshot, long reactionMs)
+        {
+            LastAward = CalculateScore(KillBasePoints, Combo, EntryMultiplier);
+            if (headshot)
+            {
+                LastAward += CalculateScore(HeadshotBonus, 1, EntryMultiplier);
+            }
+
+            TotalScore += LastAward;
+            Combo++;
+            BestCombo = Math.Max(BestCombo, Combo);
+            ComboTimeRemaining = ComboWindowSeconds;
+            HostileHits++;
+            if (reactionMs >= 0L)
+            {
+                _reactionTimeTotalMs += reactionMs;
+                _reactionCount++;
+            }
+
+            AddTime(2f);
+        }
+
+        private void BreakCombo()
+        {
+            Combo = 1;
+            ComboTimeRemaining = 0f;
+        }
+
         public bool RegisterRoomCleared()
         {
             if (State != GameState.Playing || !_roomClearPending)
@@ -138,7 +272,8 @@ namespace Breach.Core
             }
 
             _roomClearPending = false;
-            TotalScore += CalculateScore(500L, 1, EntryMultiplier);
+            LastAward = CalculateScore(RoomClearBasePoints, 1, EntryMultiplier);
+            TotalScore += LastAward;
             RoomsCleared++;
             AddTime(3f);
             return true;
@@ -153,6 +288,20 @@ namespace Breach.Core
 
             if (State == GameState.Playing)
             {
+                if (_timerHeld)
+                {
+                    return;
+                }
+
+                if (ComboTimeRemaining > 0f)
+                {
+                    ComboTimeRemaining = Math.Max(0f, ComboTimeRemaining - unscaledDeltaSeconds);
+                    if (ComboTimeRemaining <= 0f)
+                    {
+                        Combo = 1;
+                    }
+                }
+
                 TimeRemaining = Math.Max(0f, TimeRemaining - unscaledDeltaSeconds);
                 if (TimeRemaining <= 0f)
                 {
@@ -198,11 +347,17 @@ namespace Breach.Core
             _reactionCount = 0;
             _successfulHits = 0;
             _roomClearPending = false;
+            _timerHeld = false;
+            ComboTimeRemaining = 0f;
+            LastAward = 0L;
+            ContractBonusPaid = 0L;
+            KnockedOut = false;
+            SecondsLeft = 0f;
         }
 
         private void AddTime(float seconds)
         {
-            TimeRemaining = Math.Max(0f, TimeRemaining + seconds);
+            TimeRemaining = Math.Min(MaximumTimeSeconds, Math.Max(0f, TimeRemaining + seconds));
             if (TimeRemaining <= 0f)
             {
                 EnterEndScreen();
@@ -216,6 +371,7 @@ namespace Breach.Core
                 return;
             }
 
+            SecondsLeft = TimeRemaining;
             TimeRemaining = 0f;
             EndScreenSecondsRemaining = AutoResetSeconds;
             State = GameState.EndScreen;

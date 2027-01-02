@@ -1,0 +1,6 @@
+{
+    "name": "Breach.Runtime",
+    "rootNamespace": "Breach",
+    "references": [ "Unity.TextMeshPro", "UnityEngine.UI" ],
+    "autoReferenced": true
+}

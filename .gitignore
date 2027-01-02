@@ -23,3 +23,10 @@
 
 # Local quality-gate evidence
 /.aqg/
+
+# Made or copied in by Setup/setup.ps1
+/Assets/Breach/Generated/
+/Assets/Scenes/
+/Assets/TextMesh Pro/
+/Assets/ThirdParty/
+/Screenshots/

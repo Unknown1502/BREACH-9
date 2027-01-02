@@ -1,72 +1,417 @@
-# BREACH-9: ZERO HOUR — Phase 1–5 Setup
+# BREACH-9: ZERO HOUR
 
-## Primitive scene checklist
+A sixty-second first-person arcade shooter set in a 1977 Las Vegas casino hotel. Kick through a door,
+clear the room, pick the next door, repeat until the clock runs out.
 
-1. Create a Camera at `(0, 1.4, 0)`, facing forward toward `+Z`. Add `PlayerController` and `DualDoorBreach` to that same Camera.
-2. Create two empty door-pivot objects in front of the camera: left at `(-1, 1.4, 3)` and right at `(1, 1.4, 3)`. Keep them separate from the Camera hierarchy.
-3. Add a Cube child to each pivot, scale it to about `(1, 2.2, 0.2)`, and offset the left leaf child by `(+0.5, 0, 0)` and the right leaf child by `(-0.5, 0, 0)` so each pivot is at its outer hinge.
-4. Assign the left and right pivot transforms to `DualDoorBreach`. Keep their initial transforms closed; adjust the open angles and slide distance in the Inspector if the hinges swing the wrong way for your scene.
-5. Press Play. The cursor locks; use the mouse to look, `Q` for FAST ENTRY, `E` for SAFE ENTRY, `R` to reset, and `Escape` to release the cursor. Click to recapture it; that first click only recaptures, and the next click fires.
-6. To see the hitscan tracer in the Game view, enable **Gizmos**. Hits are also logged in the Console. The ray originates at the center of the camera view.
+Unity **2022.3.62f3**, Built-In render pipeline, legacy Input Manager, TextMeshPro. Rooms, props, materials
+and sounds are generated in code. The one exception is the three hostile characters, which need two free CC0 packs (see
+[Characters and animation](#characters-and-animation)).
 
-`OnBreachComplete` fires once when the selected door finishes opening. Phase 1/2 leave scoring and target spawning to later systems; the Phase 3 `RoomManager` subscribes to this event and captures `CurrentScoreMultiplier` (2x for FAST, 1x for SAFE). Other consumers can also subscribe with `breach.OnBreachComplete += HandleBreachComplete`.
+## Playing it
 
-## Quick Play checks
+A finished build is one folder that needs nothing installed. Start it with one of its two launchers:
 
-- `Q` opens only the left pivot in 0.45 seconds; `E` opens only the right pivot in 0.7 seconds. Both show a brief camera shake.
-- After the door opens, FAST eases to `Time.timeScale = 0.35` and holds for 1.2 real seconds; SAFE eases to `0.45` and holds for 1.8 real seconds. Both then ease back to `1.0`.
-- Press `R` during opening, during slow motion, and after completion. Each time, both doors and the camera return to their authored transforms, time scale becomes `1.0`, and another entry can be chosen.
-- Subscribe to `OnBreachComplete` and verify one callback per choice with the matching `EntryType` and multiplier.
+| Launcher | For |
+|---|---|
+| `Play BREACH-9 (720p).bat` | Any PC with integrated graphics. This is the size the game also opens at by default |
+| `Play BREACH-9 (1080p, faster PCs).bat` | A PC with a separate graphics card. See [Performance](#performance) |
 
-## Phase 3 — Room targets and DataCore
+The launchers also run the game at *above normal* priority, keep it to a single copy on the first monitor, and warn
+when a web browser is open.
 
-1. Keep `DualDoorBreach` on the player Camera. Create an empty room-coordinator object in the target room and add `RoomManager`; assign the Camera's `DualDoorBreach` to `breachController` and a floor-level room-center transform to `roomOrigin`.
-2. Create seven distinct primitive targets (for example, Cubes or Spheres) at the desired layout offsets around `roomOrigin`. These authored transforms are the pool's spawn points. Each target must have its Collider and Renderer on the same GameObject as `TargetEntity`, because the player forwards the ray hit from that collider. Keep the primitives in the room, not under a door that moves during entry.
-3. Assign all seven `TargetEntity` components to `targetPool`. Their pool slots are reassigned for each entry: FAST is HostileDrone ×3, FriendlyUnit ×1, HoloDecoy ×2, DataCore ×1; SAFE is HostileDrone ×2, FriendlyUnit ×1, HoloDecoy ×1, DataCore ×1. FAST scales the authored offsets by `fastLayoutScale` (default 0.75); SAFE spreads them with `safeLayoutScale` (default 1.25). Keep the first five offsets suitable for the SAFE layout.
-4. `TargetEntity` discovers child renderers/colliders automatically when its arrays are empty. Its colors are Inspector fields (bright red hostile, bright blue friendly, amber decoy, cyan core); use a shader exposing `_Color` or `_BaseColor`, and an emission-capable shader for the optional cyan glow. Visual feedback uses `MaterialPropertyBlock`, not per-frame material instances.
-5. Leave `requireClearBeforeCore` enabled to lock the core until every hostile is neutralized, or disable it for immediate high-risk core capture. Hostile `reactionMs` is measured from the breach-complete real-time timestamp. `OnTargetResolved(type, isValidHit, reactionMs)` is forwarded by `RoomManager`; `isValidHit` is true for hostiles and a secured core, false for friendly hits and decoys. `OnTargetPenalty(type)` reports the friendly/decoy penalty hook without adding a scoring or time system.
-6. Subscribe to `RoomManager.OnRoomCleared` for the next phase. It fires once when the required objective is complete; with immediate core capture, securing the core clears the room even if hostiles remain.
-7. `R` remains owned by `DualDoorBreach`. Its reset notification makes `RoomManager` reset the state and deactivate/restore every pooled target; do not add another R-key listener for Phase 3.
+Before opening a booth, work through [Docs/BOOTH-CHECKLIST.md](Docs/BOOTH-CHECKLIST.md) on the real screens.
+[Docs/BOOTH-RUNSHEET.md](Docs/BOOTH-RUNSHEET.md) is the short page for running the day: starting, keys, sound, what to do when
+something goes wrong, and how to record a clip.
 
-### Phase 3 quick Play checks
+## Building it from a fresh clone
 
-- Start the scene, press `Q`, and confirm seven targets activate with three hostiles and the 2x multiplier tag; after `R`, press `E` and confirm five targets activate with two hostiles and the 1x tag.
-- With `requireClearBeforeCore` enabled, pulse the core before clearing hostiles and confirm it remains available; neutralize every hostile, capture the core, and confirm one `OnRoomCleared` event.
-- Disable `requireClearBeforeCore`, replay, and capture the core first; confirm one `OnRoomCleared` event with hostiles still remaining.
-- Pulse a friendly and a decoy; verify the friendly briefly flashes red, the decoy shimmers amber before its hit, and each reports one penalty without hostile credit. Pulse one hostile twice and confirm only one resolution callback and no further collider hit after neutralization.
-- Repeat Q/E/R cycles and verify no target, color, counter, multiplier, or callback state leaks into the next room.
+You need Windows, Unity **2022.3.62f3** with Windows build support, and the two free packs listed under
+[third-party files](#third-party-files-cc0-not-in-this-repository), unpacked into any folder. Then:
 
-## Phase 4 — Game loop, HUD, and local leaderboard
+```powershell
+powershell -ExecutionPolicy Bypass -File Setup\setup.ps1 -Unity <path to Unity.exe> -Quaternius <folder with both packs>
+```
 
-1. Keep `PlayerController` and `DualDoorBreach` on the Camera. Add `GameManager` to that same Camera or a dedicated game-loop object, then assign `breachController`, `playerController`, and the room's `RoomManager` in the Inspector.
-2. Create a Screen Space - Overlay Canvas with a `CanvasScaler` set to Scale With Screen Size (1920×1080 reference resolution) and an `EventSystem`. Import TextMeshPro Essential Resources if Unity prompts for them. Add `UIManager` to the Canvas and assign the `GameManager`.
-3. Create three top-level UI panels (Idle, Playing, End Screen), each with a `CanvasGroup`, and wire them to `idlePanel`, `playingPanel`, and `endScreenPanel`. Put the title, Q/E prompt, and a leaderboard `TextMeshProUGUI` on Idle; the timer, score, combo, entry multiplier, remaining-hostiles labels, centered crosshair text, and time-feedback text on Playing; and final score, average reaction, accuracy, rooms cleared, initials field, save button/status, top-10 text, and auto-reset countdown on End Screen.
-4. Assign the corresponding TextMeshPro fields and CanvasGroups on `UIManager`. Anchor the crosshair at the center of the Canvas, keep the time-feedback label near it, and use bright white/cyan text with green positive and red penalty feedback for booth readability. The script wires the Save button listener when `saveButton` is assigned.
-5. Configure the initials `TMP_InputField` for at most three alphanumeric characters; it defaults to `C9F` if left blank. The local offline board is stored at `Application.persistentDataPath/leaderboard.json`, keeps the Top 10, and is readable through `LeaderboardManager.GetTopEntries()` without network access.
-6. `Q` starts FAST (2x) and `E` starts SAFE (1x); the 60-second run timer starts on the accepted keypress. LMB fires while Playing. Hostile hits award score/combo and +2s; friendly/decoy hits break combo and deduct 3s/1s; a room clear grants its one-time 500×entry-multiplier and +3s bonus, then closes the doors and resets the room pool for the next Q/E entry without a scene reload.
-7. When time reaches zero, the End Screen freezes gameplay. Save a run once with the initials button; after 15 seconds without keyboard or mouse input the system returns to Idle. `R` remains owned by `DualDoorBreach` in every state and synchronously resets the run, doors, room, camera, cursor state, and time scale.
+It checks each third-party file against the version the game was tested with, copies it into place, imports the
+TextMeshPro resources, builds the scene and writes the game to `Builds/BREACH-9`. `-SceneOnly` stops before the
+game build; after that, open `Assets/Scenes/Main.unity` and press Play.
 
-### Phase 4 quick Play checks
+In the editor the same two steps are **Breach > Build Scene** and **Breach > Build Windows Game**. Build Scene
+deletes and regenerates `Assets/Breach/Generated` and overwrites `Main.unity`; do not hand-edit either.
 
-- Start with `Q`; confirm the timer begins at 60.0s, the badge shows x2, and the timer continues to count real seconds during slow motion. Repeat with `E` and confirm x1.
-- Fire at hostiles, friendly units, decoys, and the core. Confirm score/combo/reaction statistics, each time bonus/penalty, accuracy, and the friendly/decoy counters behave as expected.
-- Clear a room and confirm one room bonus, +3s, a smooth close, and a clean next room on the next Q/E without a scene reload.
-- Let the timer expire; verify result stats, initials save, Top 10 ordering, and the 15-second no-input auto-return. Press a key or move the mouse near timeout and verify the inactivity countdown restarts.
-- Press `R` during play, during slow motion, and on the End Screen; confirm one reset path restores the scene and `Time.timeScale = 1.0` without a stale HUD flash or duplicated event.
-- Run `& '.\Tests\verify_phase4.ps1'` for pure C# scoring/leaderboard and integration source-contract checks. Unity PlayMode verification must be performed in the actual Unity project.
+## Controls
 
-## Phase 5 — Game feel, audio, impact VFX, and spectator display
+| Key | Action |
+|---|---|
+| W A S D | Move |
+| Mouse | Look |
+| Left Shift | Sprint |
+| Space | Jump, or vault a waist-high obstacle |
+| Left mouse | Fire |
+| F | Kick |
+| G | Pick up, then throw |
+| R or T | Reload, during a run |
+| Q | FAST ENTRY at the armed door (2x) |
+| E | SAFE ENTRY at the armed door (1x) |
+| R, held for a second | Restart: end the run and go back to the title. A bar fills while the key is down and letting go cancels it. It waits for a door kick and its slow motion to finish |
+| R or Space, on the results | Play again at once, through the same kind of door |
+| F1 / F2 / F3 | Booth operator: pick the crowd contract on the title screen |
+| F4 | Booth operator, one display only: show the spectator screen. Left on at the title, it makes way for each run and returns afterwards |
+| Escape | Release the cursor (click to recapture) |
 
-1. Add `FeedbackManager` to the Camera or game-loop object. Assign its `breachController` and `gameManager`; assign an `AudioSource` if desired, otherwise one is created automatically. The source is configured for 2D booth playback and a small set of voices is pooled for overlapping cues.
-2. Audio is ready without imported assets: empty cue slots synthesize a low thump/whoosh, slow-motion sweeps, a combo-pitched hostile pop, penalty buzz, and objective chord once at startup. Drop optional clips into `doorBreachClip`, `slowMotionEnterClip`, `slowMotionExitClip`, `hostileNeutralizedClip`, `penaltyClip`, or `objectiveSecuredClip` to override individual cues; optional `fallbackClickClip` and `fallbackChimeClip` fill the simple transition/penalty and objective slots. Keep the primary `AudioSource` audible to the Camera's `AudioListener`.
-3. Tune `hitStopSeconds` from its default `0.03` seconds (Inspector range `0–0.1`). The hit-stop request is coordinated by `DualDoorBreach`, advances on unscaled time, and resumes the current slow-motion scale. `R` cancels it and clears audio, vignette and pooled particles. The procedural edge vignette Canvas and six-burst pool are created once if no `Image` or particle pool is assigned; no external textures/materials are needed.
-4. For the optional booth monitor, create a second display Canvas with a `CanvasScaler` and three large high-contrast TMP text objects for status, leaderboard, and best reaction time. Attach `SpectatorDisplayUI` to that Canvas and assign `spectatorCanvas`, `gameManager`, `statusText`, `leaderboardText`, and `bestReactionText`. Leave `showOnSecondaryDisplay` enabled to route the Canvas to display 2; it activates that display only when present and otherwise keeps the spectator Canvas disabled so it cannot cover the player HUD. Turn the option off to disable spectator output.
-5. Use large type (roughly 36–56 px at 1080p), strong contrast, and a wide leaderboard column for 10-foot readability. The board refreshes from the offline `GetTopEntries()` snapshot twice per second; the best reaction is the fastest hostile reaction recorded for the current local calendar day and persists separately at `Application.persistentDataPath/daily-reaction.json`.
+## Rules
 
-### Phase 5 quick Play checks
+- A run is 60 seconds and starts on the first breach; the first door animation does not consume time.
+  Time bonuses can raise the clock, capped at 90 seconds. The clock ignores slow motion.
+- Points come from kills: `250 x combo x entry multiplier`. The combo resets after 4 seconds without a
+  kill, or on hitting a civilian or a hologram. A headshot adds `100 x multiplier`.
+- Kills add 2s. Clearing a room adds `500 x multiplier` and 3s. Civilian hit: -3s. Hologram: -1s.
+- The vault briefcase is optional loot worth `300 x multiplier`; walk into it.
+- Health is 100 and regenerates after 3.5 seconds without damage. At 0 the player goes down and the run ends as
+  KNOCKED OUT; only a clock that runs out ends it with THE HOUSE CALLS TIME.
+- FAST fields five hostiles near the door; SAFE fields three, further back. An ambush adds one or two more.
+- The first room of a run is a gentler start for anyone who kicks the door in: the same five hostiles and the
+  same 2x, but they join in one at a time. The first acts after about a second, then one every 4 seconds or as
+  soon as somebody falls, and the bruiser is last. Every later room fights all at once.
+- A quick response to an attack can add a flat bonus (see Reaction times).
 
-- Leave all cue clips empty and verify synthesized audio plays for breach, slow-motion transitions, hostile, penalty, and room clear; then override one cue with an AudioClip and confirm the remaining fallbacks still work.
-- Hit a hostile during slow motion: confirm one impact burst at the ray hit point, a short freeze that resumes at the existing slow-motion scale, and a pop that pitches up as combo grows. Hit a friendly and decoy and confirm a dull buzz and red edge flash; positive time feedback flashes green.
-- Press `R` while hit-stop is active and verify immediate time-scale restoration, closed doors, reset room, stopped effects, and clean subsequent feedback.
-- With two displays connected, enable the spectator option and verify only display 2 shows the Top 10, live/ready status, and today's best reaction. Disconnect/disable the second display and verify the spectator canvas stays off the player HUD.
-- Run `& '.\Tests\verify_phase5.ps1'` for pure synthesis/daily-record and source-contract checks. Use the existing Phase 1–4 scripts for regression checks; Unity audio, particle appearance, and multi-display routing require the actual Unity project and booth hardware.
+## Rooms and cast
+
+Seven rooms form a loop the player walks, always in this order:
+
+| Room | Layout |
+|---|---|
+| Casino floor | Open gaming floor, columns, tables, slot machines |
+| VIP lounge | Bar, sofas, booths |
+| Hotel suites | Corridor with rooms off it |
+| Underground gambling den | Brick basement, poker and roulette tables, side doors, hanging lamps |
+| Casino back office | Narrow corridors, desks, filing cabinets, safe, office doorways |
+| Loading area | Double-width service bay, trailer, forklift, crates, barrels, shutters |
+| Kitchen vault | Kitchen counters and shelving, vault door, loot |
+
+Each room has its own spawn points, ambush entrances, cover points, props and pooled characters.
+
+| Hostile | Health | Body / head shots | Behaviour and warning before it hurts you |
+|---|---|---|---|
+| Gunman | 120 | 3 / 1 | Takes cover, shows a red aim line for 0.75s, fires twice; reloads every second burst |
+| Bruiser | 240 | 6 / 3 | Hunches and pulses red for 0.9s, then rushes; body shots do not stop it |
+| Runner | 80 | 2 / 1 | Flanks and weaves, whooshes before dashing in, slashes, peels off |
+
+The revolver holds 8 rounds and does 40 per hit; head shots multiply that by the target's factor
+(3x, bruiser 2x). A click up to 0.15s before the gun is ready still fires. A kick does 35 and knocks
+back; bodies and thrown furniture hurt what they hit. A kick, thrown prop, collision or head shot
+breaks an attack; a body shot also interrupts a gunman or runner, but not a bruiser.
+
+## Ambushes
+
+`AmbushDirector` (on the `Game` object) may hold back one surprise per room. The exit stays shut until it
+has arrived or been cancelled.
+
+| Pattern | What happens |
+|---|---|
+| Doorway | A gunman steps out of a side doorway |
+| Flank | A runner comes in from the side |
+| Bruiser rush | A bruiser appears within 11 m, roars and winds up |
+| Crossfire | A gunman and a runner from directions 60 to 150 degrees apart, the second 0.8s later |
+| Reinforcement | One or two more hostiles, never within the front cone |
+
+Every arrival has a sting, a flash, an alert and a direction marker. A spawn point is refused if it has no
+navigation path to the player, is occupied, is closer than the minimum distance, or is in clear view too
+near the crosshair. If nothing is valid within a few seconds, the ambush is cancelled.
+
+| Setting | Default |
+|---|---|
+| Enabled | on |
+| Seed (0 = different every run) | 0 |
+| Chance per room | 0.85 |
+| Quiet rooms at the start of a run | 1 |
+| Delay after entry | 2.5 to 6s |
+| Cooldown between ambushes | 8s |
+| Ambushes at once | 1 |
+| Minimum spawn distance | 5 m |
+| View half angle / front half angle | 55 / 30 degrees |
+| Time from appearing to being allowed to attack | 0.9s |
+| Give up after | 3s |
+
+## House heat
+
+The louder a run gets, the harder the house pushes back. `HouseHeatController` (on the `Game` object) adds to a
+0-100 total when something happens, never per frame: a shot 0.5, a kill 4, smashed glass 3, an ambush or a FAST
+entry 5, a hurt VIP 8. It only rises during a run, and goes back to zero on a restart and between runs.
+
+| Heat | Stage | Announced as | Hostiles' rests | Harder ambush tried first |
+|---|---|---|---|---|
+| 0-24 | Quiet | - | normal | normal draw |
+| 25-49 | Alert | SECURITY ALERT | 10% shorter | normal draw |
+| 50-74 | Lockdown | CASINO LOCKDOWN | 20% shorter | 60% of the time |
+| 75-100 | Last call | THE HOUSE IS COMING | 35% shorter | 85% of the time |
+
+- "Rests" are the waits between attacks. Warnings, wind-ups and attacks already under way keep their timing.
+- Heat never adds hostiles, and the ambush chance, cooldown, limit and spawn rules above stay as they are.
+- Heat never changes kill points, combos or contract bonuses.
+- `HouseAlarm` recolours the room's existing lamps, fog and ambient light and plays the chime and sirens. The
+  pulse is slow (under one per second), not a strobe.
+- The last ten seconds always use the last-call lights, a bell and a countdown, whatever the heat.
+
+## Reaction times
+
+These are measured gameplay response latencies. They are not a measure of thinking or cognitive speed, and
+they include input, display and frame delay.
+
+- A **threat** starts at its first cue: an ambush arrival, a gunman taking aim, a bruiser winding up, or a
+  runner starting a dash.
+- The **reaction** is the time to the first damaging hit or kick on that attacker. Hits on anyone else do
+  not count. The clock is monotonic and ignores slow motion.
+- A threat left for 4s, or still open when the room or run ends, is **unanswered**, not slow.
+- A response under 0.1s is treated as anticipation and left out. A cue from an attacker hit in the previous
+  second is part of the same fight and does not start a new threat.
+- Time to first shot, to first bullet hit and to elimination are recorded separately. The end screen shows
+  elimination time; first shot and first hit are kept in `PlayerCombatAnalytics` only.
+- An average needs at least 3 responses, a best room at least 2 in that room; otherwise dashes are shown.
+- Ambush survival is the share of ambushes during which the player was not knocked out.
+
+Bonus, once per answered threat and not multiplied (`GameManager` > `reactionBonus`, can be switched off):
+under 400 ms +150, under 700 ms +100, under 1000 ms +50.
+
+## Game feel settings
+
+**`Assets/Breach/Tuning/GameFeel.asset`** holds the values that decide how the game feels. The scene builder makes it
+once and never overwrites it. Changes made while playing in the editor are felt at once and are kept. A built game needs
+a new build to pick them up.
+
+| Group | Settings (default) |
+|---|---|
+| Combo | seconds before a streak is lost (4), steps at 3, 5 and 8 kills in a row, opacity of the gold screen edge (0.3, cannot go above 0.4), its length, growth of the text, and **`comboEscalation`, which switches the edge, the colours and the growth off** |
+| Gun | recoil up (2.2 degrees) and sideways (0.9), limit, rise and return, loudness of the miss tick (0.6, 0 is silent) |
+| Presses that come too early | click before the gun is ready (0.15 s), click before a reload ends (0.5 s), kick (0.2 s), jump (0.12 s), jump after an edge (0.1 s) |
+| Doors and hit-stop | boot to door (0.12 s), shake, freeze for a door (0.06 s), a kill (0.03 s) and a knockout (0.1 s), slow-motion blend |
+| Screen | coloured flashes, knockout moment, pause before the results take a key, how long R is held to restart, how long the contract hint stays |
+
+The booth's values are also written down in [Docs/GameFeel.booth.json](Docs/GameFeel.booth.json), with how to put them
+back. A fresh clone gets the same values by itself.
+
+`GameFeel` on the `Game` object hands these to the components. If the asset is missing, each component uses its own
+values, which are the same. If the combo window is changed, scores change with it: clear the leaderboard.
+
+Everything else is set on the components and prefabs (defaults come from the code, so change them there or in
+`BreachCast.cs` to survive a scene rebuild):
+
+| Component | Settings |
+|---|---|
+| `PlayerController` | walk 4.3 m/s, sprint 6.6, acceleration 32, deceleration 38, air control, bob, strafe tilt, sprint FOV, landing dip, look smoothing (0 = none) |
+| `PlayerWeapon` | damage, fire interval, magazine, reload time |
+| `Actor` | health, head-shot factor, bullet stun, knockdown speed, knockback scale |
+| `EnemyAI` | aim time, charge wind-up, charge speed, acceleration |
+| `RoomManager` | first kicked room: delay before the first hostile acts, time until the next one joins in |
+
+## Characters and animation
+
+The **Gunman, Bruiser and Runner** are skinned humanoids with skeletal animation, each with its own build and
+clothes. Civilians and the decoy are still jointed primitive shapes posed by `CharacterRig` in code.
+
+### Third-party files (CC0, not in this repository)
+
+Both are the free Standard editions from [Quaternius](https://quaternius.com/), under CC0 1.0. Download
+both from the itch.io pages linked there and unpack them. `Setup/setup.ps1` finds and copies these files:
+
+| Put in `Assets/ThirdParty/Quaternius/` | From |
+|---|---|
+| `UniversalBaseCharacters/Superhero_Male_FullBody.fbx` | Universal Base Characters, `Base Characters/Unity` |
+| `UniversalBaseCharacters/T_Superhero_Male_Ligh.png`, `T_Eye_Brown.png` | same pack, `Base Characters/Textures` |
+| `UniversalBaseCharacters/T_Superhero_Male_Normal.png` | same pack, `Base Characters/Textures/Normals Unity - Godot` |
+| `UniversalBaseCharacters/License_Standard.txt` | same pack |
+| `UniversalAnimationLibrary/UAL1_Standard.fbx` | Universal Animation Library, `Unity` (root motion disabled; not `_RM`) |
+| `UniversalAnimationLibrary/License.txt` | same pack |
+
+The setup script stops with the names of any file that is absent or a different version. The builder sets the
+import settings itself.
+
+The game build carries its licence texts in a `Licences` folder: this project (MIT), both Quaternius packs (CC0)
+and the Liberation Sans font (SIL OFL). TextMeshPro's sample emoji are removed, because their licence is unclear.
+
+### How the hostiles are put together
+
+- The free base character is a bare body in underwear, with no clothing. `BreachTailor` smooths and puffs out
+  the covered parts and bakes the suit into a texture. It is a painted fitted suit, not tailored geometry.
+- `HumanoidBody` drives an Animator Controller built by `BreachHumanoid`, from the same `CharacterRig` state
+  the primitive characters use. AI, health, scoring and weapons are unchanged.
+- Root motion is off; the AI moves the character. There are no animation events.
+- Hit volumes are mounted on the bones and become the ragdoll. A shot hostile plays the start of the death
+  clip, then physics takes over; a kick, prop or collision, or a death while down, goes straight to physics.
+  A dead body stops blocking bullets at once.
+- The flinch clip is the same from every side, so the whole body also tips a few degrees away from the blow.
+- A struck hostile flashes red, not the salmon the primitive characters use, which looked like bare skin on a
+  humanoid.
+
+| State | Clip |
+|---|---|
+| Idle, walk, run | `Idle_Loop`, `Walk_Loop`, `Jog_Fwd_Loop`, `Sprint_Loop` (blend tree) |
+| Crouch in cover | `Crouch_Idle_Loop`, `Crouch_Fwd_Loop` |
+| Pistol ready, aim, fire, reload | `Pistol_Idle_Loop`, `Pistol_Aim_Neutral`, `Pistol_Shoot`, `Pistol_Reload` (upper body) |
+| Hit reaction | `Hit_Chest` (upper body) |
+| Bruiser wind-up and blow | `Sword_Attack` (played empty-handed), `Crouch_Idle_Loop` before a charge |
+| Runner strike | `Punch_Cross` |
+| Death | `Death01`, then ragdoll |
+
+What the free edition does **not** contain, and what stands in:
+
+| Missing | Stand-in |
+|---|---|
+| Stagger | `Hit_Head` slowed down, plus a procedural lean |
+| Knockback, fall, get-up | Procedural whole-body tilt over `Jump_Loop` |
+| Backwards walk, strafe | `Walk_Loop` / `Jog_Fwd_Loop` played in reverse when backing away |
+| First-person arms or reload | None: the first-person revolver keeps its code-driven presentation |
+
+Planted-foot drift, as a share of body speed (0 is no sliding), measured by `PlantedFeetDoNotSkate`: walking
+about 0.04, running to cover about 0.27, backing away about 0.39. Bruiser 0.22-0.25, Runner 0.11-0.26.
+
+## Screens and HUD
+
+Title (five controls, house champion, top three, today's best, crowd contracts), in-run HUD (score, clock, house heat,
+combo, multiplier, kills, hostiles left, health, ammo, kill feed, hit marker, damage flash). The other controls are
+prompted when they help: `[R] / [T] RELOAD` at two rounds or fewer, `[G]` near something to pick up until the first throw. The crosshair turns red over a hostile and blue over a
+civilian, the target's name and health show above it, body hits, head shots and kills have different
+markers and sounds, a shot that reaches nobody gives a dull tick, and each kill is announced with its points. From three
+kills in a row the combo changes colour and grows, and each kill lights the edge of the screen in gold, stronger at five
+and at eight. The edge gives way to the red of being hurt. During an ambush an alert and a marker show the direction;
+answering a threat shows `REACTION: N MS`. Then results (score, kills, best combo, accuracy, rooms cleared, average and
+fastest reaction, average elimination time, best room, ambushes and survival, rank, contract, house heat,
+showtimes, the champion before this run, three initials, top ten). A score in the local top three reads HOUSE CHAMPION!,
+anything else THE HOUSE STILL STANDS. NEXT CHALLENGER? Both end with the name and score the next visitor has to beat.
+`R`, Space or a click on PLAY AGAIN starts the next run, except while initials are being typed. Left alone, the
+results return to the title after 15 seconds; moving or clicking the mouse starts that count again.
+PLAY AGAIN skips the title, where contracts are chosen, so the results name the contract that comes next, and the new run
+shows `HOLD [R] TO CHOOSE THE CONTRACT` for its first five seconds.
+
+The leaderboard is local: `Application.persistentDataPath/leaderboard.json`. Restarting never clears it.
+Its reaction value and today's best now mean response to a threat. Entries saved by earlier builds measured
+time from room entry to a kill and are not comparable.
+
+## Feedback and spectator display
+
+`FeedbackManager` plays every cue through its `AudioSource`, synthesising any clip slot left empty, and
+drives hit-stop through `DualDoorBreach`. A kicked door lands with a short freeze, a low thump and splinters from
+`VFXPool`. It also puts `MasterLimiter` on the listener: the finished mix never goes
+above -1 dBFS, and anything quieter is left alone.
+
+`SpectatorDisplayController` runs the crowd's screen. If a second monitor is connected when the game starts, it
+fills a second display Canvas and the player's screen stays clean. With one monitor the player gets a small
+map inset instead, and F4 swaps in the full spectator view. Plug the monitor in before launching.
+
+- **House cam map**: a 2D plan of the current room (no second 3D camera) with the player, hostiles, guests,
+  contract target, ambush direction and exit.
+- **Kill broadcast**, score, clock, combo, hostiles left, contract, last reaction, top three and today's best
+  reaction. Each player is a numbered challenger until they enter initials.
+- **Headlines** under the map: heat stages, bounty, bruiser charge, headshot, prop kill, five-kill streak,
+  showtime, last call, raid complete or knocked out. Up to three wait their turn; last call and the
+  end of a run cut in.
+- **House heat** meter, the score to beat, and a full-size countdown for the last ten seconds.
+- **Raid report** on both screens after a run, and an attract card between runs.
+
+## Running a booth
+
+A run plays out with no operator. Results return to the title by themselves, and everything except the
+leaderboard and today's best reaction is cleared. Nothing uses the network.
+
+**Crowd contracts** apply to the first room only, one per run, and each bonus is paid at most once, outside
+the combo and entry multipliers:
+
+| Key | Contract | Goal | Bonus |
+|---|---|---|---|
+| F1 | Bounty Hunt | Eliminate the marked hostile within 8 seconds | 500 |
+| F2 | Rush Hour | Clear the room with one extra Runner in it | 750 |
+| F3 | Protect the VIP | Clear the room without harming the marked guest | 600 |
+
+A ten-second countdown starts when a visitor touches the controls. If nobody chooses in time, or the
+player breaches first, the contracts take turns; nobody ever has to wait. An unused choice is offered again after 30 idle
+seconds. Bonuses, times and an on/off switch are on `CrowdContractManager` on the `Game` object.
+
+**House hype** fills from headshots, kicks, prop kills, combos, fast ambush answers and clean rooms, and drains
+when a guest is hit. At 100 it sets off a four-second SHOWTIME. It never changes the score.
+
+**Ranks** by score: House Guest, Card Shark (3,000), High Roller (8,000), Pit Boss (16,000), House Breaker
+(30,000).
+
+## Performance
+
+**Play at 1280x720 on integrated graphics.** There the game holds 60 fps through seven hostiles, the heaviest ambush,
+last call, falling bodies and the crowd's screen. 1920x1080 is for a PC with a separate graphics card.
+
+Measured in the Windows release build on a Core i5-1135G7 laptop with Intel Iris Xe graphics, one 60 Hz display:
+
+| | 1280x720 | 1920x1080 |
+|---|---|---|
+| Fights in the seven rooms, frame limit off | 105-129 fps | 63-78 fps |
+| Slowest 1% of those frames | 88-102 fps | 57-68 fps |
+| Same fights with a web browser busy in the background | not measured | 39-55 fps |
+| Frame limit on, as the game ships | 60 fps | drops below 60 when anything else is running |
+
+The graphics chip is the limit, not the processor. **Close the browser before a show:** it shares the graphics chip,
+and each time it redraws the game can miss a few frames.
+
+What keeps it fast, and is easy to undo by accident:
+
+- Every lamp without shadows is drawn in one pass (`LampPass`, `BreachLamps.shader`, up to 32 at once). Turning on
+  shadows for a lamp takes it out of that pass and costs a lot more.
+- Rooms behind closed doors are not drawn, and nobody in them is simulated.
+- `SceneWarmup` shows every room once while loading, and sounds and save files are prepared then too, so nothing is
+  set up for the first time in the middle of a fight.
+- `CodeWarmup` compiles all of the game's code while loading. Otherwise the first door kicked in after launch compiles
+  a hundred methods in one frame, and misses it.
+- `DiskWarmup` reads the game's own files once at launch. Without it Windows fetches parts of them during play, and a
+  mechanical disk that has gone to sleep holds the game up while it wakes.
+
+`StallWatchdog` writes every freeze over 250 ms to `Logs/release-evidence/stalls-<date>.log` beside the game: when, how
+long, the scene, state, room and memory, and the last twelve events. A game that stops responding altogether is written
+down while it is still frozen. Each session ends with its number of freezes, so `0 freezes` means it was watching.
+If the game folder is read-only, the log goes beside the leaderboard instead. It does not run in the editor.
+
+## Layout
+
+```
+Assets/Scripts/Core      run state, scoring, leaderboard, breach/door timing, input, game manager
+Assets/Scripts/Player    movement, health, revolver, melee and throwing, view model
+Assets/Scripts/Enemies   actor health/death/knockback, three hostile behaviours, civilians, rig, humanoid, ragdoll
+Assets/Scripts/Gameplay  room loop, room templates, ambushes, doors, physics props, loot, house heat
+Assets/Scripts/Analytics reaction tracking, run summary, reaction bonus (plain C#)
+Assets/Scripts/Booth     spectator screen, map, crowd contracts, hype, headlines, raid report
+Assets/Scripts/UI, VFX, Feedback
+Assets/Editor            procedural art, prefabs, rooms and the scene builder
+Assets/Breach/Tuning     game feel settings, made by the scene builder
+Assets/Breach/Shaders    hologram, camera grade and the single lamp pass
+Assets/Tests/PlayMode    runtime tests and the screenshot tours
+Tests                    PowerShell checks that run without Unity
+Setup                    one-step build from a fresh clone
+Docs                     booth checklist, runsheet, backup of the tuning values
+```
+
+Scoring and room bookkeeping are plain C# with no Unity dependency. Gameplay reads input through
+`IBreachInput`, so tests drive the real game. Enemies use a NavMesh baked at load from level colliders.
+
+## Tests
+
+Without Unity:
+
+```powershell
+Get-ChildItem .\Tests\verify_*.ps1 | ForEach-Object { powershell -NoProfile -ExecutionPolicy Bypass -File $_ }
+```
+
+`verify_combat.ps1`, and the behaviour half of phases 3-5, execute the C#. The remaining phase checks only
+match source text; they are not runtime evidence.
+
+PlayMode, against the built scene (do not pass `-quit`):
+
+```
+Unity.exe -batchmode -projectPath <project> -runTests -testPlatform PlayMode -testResults results.xml
+```
+
+Screenshots of the Game view, in a windowed editor, saved to `<project>/Screenshots`:
+
+```
+Unity.exe -projectPath <project> -runTests -testPlatform PlayMode -testFilter Breach.PlayTests.ScreenshotTour.Tour
+```
+
+`Breach.PlayTests.CombatTour.Moments` does the same for staged combat moments, into `Screenshots/Combat`.
+`Breach.PlayTests.BoothTour.Visit` plays a booth visit and saves both screens into `Screenshots/Booth`;
+`.TheHouseFightsBack` does the same for each heat stage, the last call and the results.
+`Breach.PlayTests.HumanoidTour.Gunman` and `.MeleeFighters` save stills and a numbered frame sequence into `Screenshots/Humanoid`.

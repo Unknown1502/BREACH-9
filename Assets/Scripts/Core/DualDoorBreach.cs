@@ -10,9 +10,17 @@ namespace Breach.Core
         SafeEntry
     }
 
+    // What the R key does to the run. During one it also reloads, so there a restart has to be held.
+    public enum ResetKeyMode
+    {
+        Tap,
+        Hold,
+        Off
+    }
+
     [DisallowMultipleComponent]
     [RequireComponent(typeof(PlayerController))]
-    public sealed class DualDoorBreach : MonoBehaviour
+    public sealed class DualDoorBreach : MonoBehaviour, IFeelTuned
     {
         private const float FastBreachDuration = 0.45f;
         private const float FastScoreMultiplier = 2f;
@@ -41,17 +49,40 @@ namespace Breach.Core
         [SerializeField, Min(0f)] private float cameraShakeDuration = 0.28f;
         [SerializeField, Min(0f)] private float cameraShakeMagnitude = 0.45f;
         [SerializeField, Min(0.01f)] private float slowMotionTransitionDuration = 0.18f;
+        // How long the boot takes to reach a kicked door. It does not move before that.
+        [SerializeField, Range(0f, 0.3f)] private float kickImpactDelay = 0.12f;
+        [SerializeField, Min(0.1f)] private float restartHoldSeconds = 1f;
 
         public event Action<EntryType> OnBreachComplete;
         public event Action<EntryType> OnBreachStarted;
         public event Action OnBreachReset;
         public event Action OnSlowMotionEntered;
         public event Action OnSlowMotionExited;
+        // The boot has met the door: FAST entry only.
+        public event Action OnDoorKicked;
 
         public float CurrentScoreMultiplier { get; private set; } = 1f;
         public bool EntryInputEnabled { get; set; } = true;
+        // Set by RoomManager: Q/E only work when the player is at the armed door.
+        public bool DoorwayInRange { get; set; }
+        // Set by the UI while the player types initials, so "R" does not wipe the run.
+        public bool ResetKeySuppressed { get; set; }
+        // Set by GameManager for the title, a run and the results.
+        public ResetKeyMode ResetKey { get; set; }
+        // How far a held R has got towards restarting the run, 0 to 1.
+        public float RestartProgress
+        {
+            get { return _restartCounting ? Mathf.Clamp01(_restartHeld / restartHoldSeconds) : 0f; }
+        }
+
+        // A door is swinging, or time is still slow behind it.
+        public bool IsTransitioning
+        {
+            get { return _state != BreachState.Ready && _state != BreachState.Complete; }
+        }
 
         private PlayerController _playerController;
+        private bool _quitting;
         private Vector3 _leftClosedPosition;
         private Quaternion _leftClosedRotation;
         private Vector3 _rightClosedPosition;
@@ -68,17 +99,22 @@ namespace Breach.Core
         private float _slowMotionDuration;
         private float _slowMotionScale;
         private float _scaleBeforeRestore;
-        private Vector3 _leftClosingStartPosition;
-        private Quaternion _leftClosingStartRotation;
-        private Vector3 _rightClosingStartPosition;
-        private Quaternion _rightClosingStartRotation;
-        private float _closeElapsed;
-        private const float DoorCloseDuration = 0.3f;
-        private bool _closingDoors;
         private bool _prepareNextEntry;
         private bool _doorsInitialized;
         private float _hitStopRemaining;
         private float _scaleBeforeHitStop = 1f;
+        private bool _kickLanded;
+        private bool _restartCounting;
+        private float _restartHeld;
+
+        public void ApplyFeel(GameFeelSettings settings)
+        {
+            cameraShakeDuration = settings.doorShakeSeconds;
+            cameraShakeMagnitude = settings.doorShakeDegrees;
+            slowMotionTransitionDuration = settings.slowMotionBlendSeconds;
+            kickImpactDelay = settings.doorKickDelaySeconds;
+            restartHoldSeconds = settings.restartHoldSeconds;
+        }
 
         private void Start()
         {
@@ -102,9 +138,8 @@ namespace Breach.Core
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.R))
+            if (UpdateResetKey())
             {
-                ResetBreach();
                 return;
             }
 
@@ -125,30 +160,29 @@ namespace Breach.Core
                 return;
             }
 
-            if (_state == BreachState.Ready)
+            // A newly armed door takes a choice even while the last breach's slow motion is still running.
+            bool canChoose = _state == BreachState.Ready || (_prepareNextEntry && _state != BreachState.Opening);
+            if (canChoose && EntryInputEnabled && DoorwayInRange)
             {
-                if (!EntryInputEnabled || _closingDoors)
+                if (BreachInput.Current.GetKeyDown(KeyCode.Q))
                 {
+                    BeginBreach(EntryType.FastEntry);
                     return;
                 }
 
-                if (Input.GetKeyDown(KeyCode.Q))
-                {
-                    BeginBreach(EntryType.FastEntry);
-                }
-                else if (Input.GetKeyDown(KeyCode.E))
+                if (BreachInput.Current.GetKeyDown(KeyCode.E))
                 {
                     BeginBreach(EntryType.SafeEntry);
+                    return;
                 }
+            }
 
+            if (_state == BreachState.Ready)
+            {
                 return;
             }
 
             float deltaTime = Time.unscaledDeltaTime;
-            if (_closingDoors)
-            {
-                UpdateDoorClosing(deltaTime);
-            }
 
             switch (_state)
             {
@@ -167,6 +201,60 @@ namespace Breach.Core
             }
         }
 
+        // True when R has just reset the breach.
+        private bool UpdateResetKey()
+        {
+            bool pressed = BreachInput.Current.GetKeyDown(KeyCode.R);
+            if (ResetKey == ResetKeyMode.Tap && pressed && !ResetKeySuppressed)
+            {
+                ResetBreach();
+                return true;
+            }
+
+            if (ResetKey != ResetKeyMode.Hold || ResetKeySuppressed || IsTransitioning ||
+                !(pressed || BreachInput.Current.GetKey(KeyCode.R)))
+            {
+                _restartCounting = false;
+                return false;
+            }
+
+            // Only a fresh press counts, so a key still down from before the breach does nothing.
+            if (pressed)
+            {
+                _restartCounting = true;
+                _restartHeld = 0f;
+            }
+            else if (_restartCounting)
+            {
+                // Real time, so hit-stop does not stretch it. Capped, so a stall cannot finish it.
+                _restartHeld += Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+                if (_restartHeld >= restartHoldSeconds)
+                {
+                    ResetBreach();
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Opens the armed door without a key, for a replay.
+        public bool TryBreach(EntryType entryType)
+        {
+            if (!isActiveAndEnabled || !_doorsInitialized || !EntryInputEnabled || _state != BreachState.Ready)
+            {
+                return false;
+            }
+
+            BeginBreach(entryType);
+            return true;
+        }
+
+        private void OnApplicationQuit()
+        {
+            _quitting = true;
+        }
+
         private void OnDisable()
         {
             ResetBreach();
@@ -182,14 +270,13 @@ namespace Breach.Core
             _slowMotionScale = 1f;
             CurrentScoreMultiplier = 1f;
             EntryInputEnabled = true;
-            _closingDoors = false;
             _prepareNextEntry = false;
-            _closeElapsed = 0f;
             _hitStopRemaining = 0f;
             _scaleBeforeHitStop = 1f;
+            _restartCounting = false;
             Time.timeScale = 1f;
 
-            if (_doorsInitialized)
+            if (_doorsInitialized && leftDoor != null && rightDoor != null)
             {
                 leftDoor.localPosition = _leftClosedPosition;
                 leftDoor.localRotation = _leftClosedRotation;
@@ -202,7 +289,11 @@ namespace Breach.Core
                 _playerController.ResetLook();
             }
 
-            OnBreachReset?.Invoke();
+            // Listeners touch other scene objects, which may already be gone during unload.
+            if (gameObject.scene.isLoaded && !_quitting)
+            {
+                OnBreachReset?.Invoke();
+            }
         }
 
         public void RequestHitStop(float duration)
@@ -234,24 +325,29 @@ namespace Breach.Core
             Time.timeScale = _scaleBeforeHitStop;
         }
 
-        public void CloseForNextEntry()
+        // Point the breach at another closed double door and accept a new Q/E choice.
+        public void BindDoorway(Transform left, Transform right)
         {
-            if (!_doorsInitialized || _prepareNextEntry)
+            if (left == null || right == null)
             {
                 return;
             }
 
-            _prepareNextEntry = true;
-            _closingDoors = true;
-            _closeElapsed = 0f;
-            _leftClosingStartPosition = leftDoor.localPosition;
-            _leftClosingStartRotation = leftDoor.localRotation;
-            _rightClosingStartPosition = rightDoor.localPosition;
-            _rightClosingStartRotation = rightDoor.localRotation;
+            leftDoor = left;
+            rightDoor = right;
+            _leftClosedPosition = left.localPosition;
+            _leftClosedRotation = left.localRotation;
+            _rightClosedPosition = right.localPosition;
+            _rightClosedRotation = right.localRotation;
+            _doorsInitialized = true;
 
             if (_state == BreachState.Complete)
             {
                 _state = BreachState.Ready;
+            }
+            else if (_state != BreachState.Ready)
+            {
+                _prepareNextEntry = true;
             }
         }
 
@@ -288,6 +384,12 @@ namespace Breach.Core
 
         private void BeginBreach(EntryType entryType)
         {
+            if (_state != BreachState.Ready)
+            {
+                Time.timeScale = 1f;
+                OnSlowMotionExited?.Invoke();
+            }
+
             _prepareNextEntry = false;
             _activeEntry = entryType;
             if (entryType == EntryType.FastEntry)
@@ -315,32 +417,14 @@ namespace Breach.Core
             _activeDoorTargetRotation = _activeDoorStartRotation * Quaternion.Euler(0f, openAngle, 0f);
             _elapsed = 0f;
             _state = BreachState.Opening;
-            _playerController.PlayBreachShake(cameraShakeDuration, cameraShakeMagnitude);
-            OnBreachStarted?.Invoke(entryType);
-        }
-
-        private void UpdateDoorClosing(float deltaTime)
-        {
-            _closeElapsed += deltaTime;
-            float progress = Mathf.Clamp01(_closeElapsed / DoorCloseDuration);
-            float easedProgress = SmoothStep(progress);
-            leftDoor.localPosition = Vector3.Lerp(_leftClosingStartPosition, _leftClosedPosition, easedProgress);
-            leftDoor.localRotation = Quaternion.Slerp(_leftClosingStartRotation, _leftClosedRotation, easedProgress);
-            rightDoor.localPosition = Vector3.Lerp(_rightClosingStartPosition, _rightClosedPosition, easedProgress);
-            rightDoor.localRotation = Quaternion.Slerp(_rightClosingStartRotation, _rightClosedRotation, easedProgress);
-
-            if (progress >= 1f)
+            _restartCounting = false;
+            _kickLanded = entryType != EntryType.FastEntry;
+            if (_kickLanded)
             {
-                leftDoor.localPosition = _leftClosedPosition;
-                leftDoor.localRotation = _leftClosedRotation;
-                rightDoor.localPosition = _rightClosedPosition;
-                rightDoor.localRotation = _rightClosedRotation;
-                _closingDoors = false;
-                if (_state == BreachState.Complete)
-                {
-                    _state = BreachState.Ready;
-                }
+                _playerController.PlayBreachShake(cameraShakeDuration, cameraShakeMagnitude);
             }
+
+            OnBreachStarted?.Invoke(entryType);
         }
 
         private void UpdateDoorOpening(float deltaTime)
@@ -348,8 +432,28 @@ namespace Breach.Core
             _elapsed += deltaTime;
             float progress = Mathf.Clamp01(_elapsed / _breachDuration);
             float easedProgress = SmoothStep(progress);
+            if (_activeEntry == EntryType.FastEntry)
+            {
+                if (_elapsed < kickImpactDelay)
+                {
+                    return;
+                }
+
+                if (!_kickLanded)
+                {
+                    _kickLanded = true;
+                    _playerController.PlayBreachShake(cameraShakeDuration, cameraShakeMagnitude);
+                    OnDoorKicked?.Invoke();
+                }
+
+                // Flies open from the kick and slows down, where an eased door does the reverse.
+                float left = 1f - Mathf.InverseLerp(kickImpactDelay, _breachDuration, _elapsed);
+                easedProgress = 1f - left * left * left;
+            }
+
             _activeDoor.localPosition = Vector3.Lerp(_activeDoorStartPosition, _activeDoorTargetPosition, easedProgress);
             _activeDoor.localRotation = Quaternion.Slerp(_activeDoorStartRotation, _activeDoorTargetRotation, easedProgress);
+            SwingPartnerDoor(easedProgress * easedProgress);
 
             if (progress >= 1f)
             {
@@ -360,6 +464,15 @@ namespace Breach.Core
                 OnSlowMotionEntered?.Invoke();
                 OnBreachComplete?.Invoke(_activeEntry);
             }
+        }
+
+        // The chosen leaf leads; its partner is dragged open behind it so the player can walk through.
+        private void SwingPartnerDoor(float amount)
+        {
+            bool fast = _activeEntry == EntryType.FastEntry;
+            Transform partner = fast ? rightDoor : leftDoor;
+            Quaternion closed = fast ? _rightClosedRotation : _leftClosedRotation;
+            partner.localRotation = closed * Quaternion.Euler(0f, (fast ? rightOpenAngle : leftOpenAngle) * amount, 0f);
         }
 
         private void UpdateSlowMotionBlendIn(float deltaTime)
@@ -398,7 +511,7 @@ namespace Breach.Core
             if (progress >= 1f)
             {
                 Time.timeScale = 1f;
-                _state = _prepareNextEntry && !_closingDoors ? BreachState.Ready : BreachState.Complete;
+                _state = _prepareNextEntry ? BreachState.Ready : BreachState.Complete;
                 OnSlowMotionExited?.Invoke();
             }
         }

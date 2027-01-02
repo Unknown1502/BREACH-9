@@ -144,6 +144,7 @@ try {
     $breachSource = [System.IO.File]::ReadAllText($breachPath)
     $playerSource = [System.IO.File]::ReadAllText($playerPath)
     $uiSource = [System.IO.File]::ReadAllText($uiPath)
+    $weaponSource = [System.IO.File]::ReadAllText((Join-Path $projectRoot 'Assets\Scripts\Player\PlayerWeapon.cs'))
     $readmeSource = [System.IO.File]::ReadAllText($readmePath)
 
     Assert-SourceContract $runSource 'enum\s+GameState\s*\{[^}]*Idle[^}]*Playing[^}]*EndScreen' 'R1 run-state modes'
@@ -153,21 +154,21 @@ try {
     Assert-SourceContract $gameManagerSource 'OnDisable\s*\(' 'R2 subscriptions end with component disable'
     Assert-SourceContract $gameManagerSource 'OnRoomCleared\s*\+=' 'R1 once-only room award hook'
     Assert-SourceContract $gameManagerSource 'OnRoomCleared\s*-=' 'R2 room event is unsubscribed'
-    Assert-SourceContract $gameManagerSource 'OnTargetResolved\s*-=' 'R2 target event is unsubscribed'
+    Assert-SourceContract $gameManagerSource 'OnEnemyKilled\s*-=' 'R2 kill event is unsubscribed'
     Assert-SourceContract $gameManagerSource 'OnBreachStarted\s*-=' 'R2 breach-start event is unsubscribed'
     Assert-SourceContract $gameManagerSource 'OnBreachComplete\s*-=' 'R2 breach-complete event is unsubscribed'
     Assert-SourceContract $gameManagerSource 'OnPulseFired\s*-=' 'R2 shot event is unsubscribed'
     Assert-SourceContract $gameManagerSource 'Application\.persistentDataPath' 'R3 leaderboard uses local persistent storage'
     Assert-SourceContract $breachSource 'OnBreachStarted' 'R1 accepted entry starts the timer'
     Assert-SourceContract $breachSource 'EntryInputEnabled' 'R2 result screen gates door choices'
-    Assert-SourceContract $breachSource 'CloseForNextEntry' 'R1 room turnover prepares another breach'
-    Assert-SourceContract $playerSource '(?s)OnPulseFired\?\.Invoke\(\);\s*Ray\s+ray' 'R1 shots register before hitscan resolution'
-    Assert-SourceContract $playerSource 'CanShoot' 'R2 non-playing states suppress shots'
+    Assert-SourceContract $breachSource 'BindDoorway' 'R1 room turnover prepares another breach'
+    Assert-SourceContract $weaponSource '(?s)OnPulseFired\(\);.*?Ray\s+ray' 'R1 shots register before hitscan resolution'
+    Assert-SourceContract $weaponSource 'CanShoot' 'R2 non-playing states suppress shots'
     Assert-SourceContract $uiSource 'TextMeshProUGUI' 'R1 high-contrast TMP HUD'
     Assert-SourceContract $uiSource 'TMP_InputField' 'R3 initials entry'
-    Assert-SourceContract $uiSource 'BuildLeaderboardText\(5\)' 'R1 idle preview is Top 5'
+    Assert-SourceContract $uiSource 'BuildLeaderboardText\(3\)' 'R1 idle preview is Top 3 (booth attract screen)'
     Assert-SourceContract $uiSource 'BuildLeaderboardText\(LeaderboardManager\.MaximumEntries\)' 'R3 end-screen leaderboard is Top 10'
-    Assert-SourceContract $readmeSource '# Phase 4' 'R1-R3 Phase 4 UI wiring documentation'
+    Assert-SourceContract $readmeSource '## Screens and HUD' 'R1-R3 UI documentation'
     Assert-SourceContract $readmeSource 'persistentDataPath' 'R3 local leaderboard location documentation'
 }
 finally {

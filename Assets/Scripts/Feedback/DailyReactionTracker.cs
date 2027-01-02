@@ -26,6 +26,19 @@ namespace Breach.Feedback
             }
 
             _filePath = filePath;
+            WarmUp();
+        }
+
+        // The serializer builds itself on first use, which froze the game for up to
+        // a third of a second on the first save and the first read. Going through it here puts that in loading.
+        private void WarmUp()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                _serializer.WriteObject(stream, new DailyReactionDocument { localDate = string.Empty });
+                stream.Position = 0L;
+                _serializer.ReadObject(stream);
+            }
         }
 
         public long GetBestReactionMs(DateTime localDate)
@@ -83,7 +96,6 @@ namespace Breach.Feedback
                         out parsedDate) ? document : null;
                 }
             }
-            // aqg: top-level boundary
             catch (Exception)
             {
                 return null;
@@ -126,7 +138,6 @@ namespace Breach.Feedback
 
                 return true;
             }
-            // aqg: top-level boundary
             catch (Exception)
             {
                 TryDelete(temporaryPath);
@@ -143,7 +154,6 @@ namespace Breach.Feedback
                     File.Delete(path);
                 }
             }
-            // aqg: top-level boundary
             catch (Exception)
             {
             }

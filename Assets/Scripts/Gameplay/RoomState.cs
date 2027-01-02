@@ -2,6 +2,8 @@ using System;
 
 namespace Breach.Gameplay
 {
+    // HostileDrone/HoloDecoy/DataCore keep their original names: feedback and tests key on them.
+    // In the FPS build they mean: hostile gangster, hologram decoy, vault loot.
     public enum TargetType
     {
         HostileDrone,
@@ -10,143 +12,98 @@ namespace Breach.Gameplay
         DataCore
     }
 
+    public enum EnemyKind
+    {
+        Gunman,
+        Bruiser,
+        Runner
+    }
+
+    // Which hostiles a room fields. FAST is denser; SAFE is smaller and spread out.
+    public static class EncounterPlan
+    {
+        public const int PoolPerArchetype = 2;
+        // Extra pooled hostiles per archetype, held back for ambushes.
+        public const int ReservePerArchetype = 1;
+
+        private static readonly EnemyKind[][] FastPlans =
+        {
+            new[] { EnemyKind.Gunman, EnemyKind.Runner, EnemyKind.Gunman, EnemyKind.Bruiser, EnemyKind.Runner },
+            new[] { EnemyKind.Runner, EnemyKind.Bruiser, EnemyKind.Gunman, EnemyKind.Runner, EnemyKind.Gunman },
+            new[] { EnemyKind.Gunman, EnemyKind.Runner, EnemyKind.Bruiser, EnemyKind.Gunman, EnemyKind.Runner },
+            new[] { EnemyKind.Bruiser, EnemyKind.Gunman, EnemyKind.Runner, EnemyKind.Bruiser, EnemyKind.Gunman }
+        };
+
+        private static readonly EnemyKind[][] SafePlans =
+        {
+            new[] { EnemyKind.Gunman, EnemyKind.Runner, EnemyKind.Gunman },
+            new[] { EnemyKind.Runner, EnemyKind.Gunman, EnemyKind.Bruiser },
+            new[] { EnemyKind.Gunman, EnemyKind.Bruiser, EnemyKind.Runner },
+            new[] { EnemyKind.Bruiser, EnemyKind.Gunman, EnemyKind.Runner }
+        };
+
+        public static EnemyKind[] Build(int roomIndex, bool fastEntry)
+        {
+            EnemyKind[][] plans = fastEntry ? FastPlans : SafePlans;
+            return (EnemyKind[])plans[Math.Abs(roomIndex % plans.Length)].Clone();
+        }
+    }
+
+    // Once-only death bookkeeping for the active room.
     public sealed class RoomState
     {
-        private static readonly TargetType[] FastTargets =
-        {
-            TargetType.HostileDrone,
-            TargetType.HostileDrone,
-            TargetType.HostileDrone,
-            TargetType.FriendlyUnit,
-            TargetType.HoloDecoy,
-            TargetType.HoloDecoy,
-            TargetType.DataCore
-        };
-
-        private static readonly TargetType[] SafeTargets =
-        {
-            TargetType.HostileDrone,
-            TargetType.HostileDrone,
-            TargetType.FriendlyUnit,
-            TargetType.HoloDecoy,
-            TargetType.DataCore
-        };
-
-        private static readonly TargetType[] NoTargets = new TargetType[0];
-
-        private readonly bool[] _resolvedSlots = new bool[7];
-        private TargetType[] _targetTypes = NoTargets;
-        private int _targetCount;
-        private bool _requireClearBeforeCore;
+        private bool[] _dead = new bool[0];
 
         public bool IsActive { get; private set; }
-        public int TargetCount
-        {
-            get { return _targetCount; }
-        }
-
         public int RemainingHostiles { get; private set; }
-        public bool CoreSecured { get; private set; }
-        public bool IsRoomCleared { get; private set; }
-        public float ScoreMultiplier { get; private set; }
-        public double ActivationRealtime { get; private set; }
 
-        public bool IsCoreUnlocked
+        public bool IsRoomCleared
         {
-            get { return IsActive && (!_requireClearBeforeCore || RemainingHostiles == 0); }
+            get { return IsActive && RemainingHostiles == 0; }
         }
 
-        public RoomState()
+        public void Activate(int hostileCount)
         {
-            ScoreMultiplier = 1f;
-        }
+            if (hostileCount <= 0)
+            {
+                throw new ArgumentOutOfRangeException("hostileCount");
+            }
 
-        public void Activate(bool fastEntry, bool requireClearBeforeCore, float scoreMultiplier, double activationRealtime)
-        {
-            Reset();
-            _targetTypes = fastEntry ? FastTargets : SafeTargets;
-            _targetCount = _targetTypes.Length;
-            _requireClearBeforeCore = requireClearBeforeCore;
-            ScoreMultiplier = scoreMultiplier;
-            ActivationRealtime = activationRealtime;
+            _dead = new bool[hostileCount];
+            RemainingHostiles = hostileCount;
             IsActive = true;
-
-            for (int i = 0; i < _targetCount; i++)
-            {
-                if (_targetTypes[i] == TargetType.HostileDrone)
-                {
-                    RemainingHostiles++;
-                }
-            }
         }
 
-        public TargetType GetTargetType(int slotIndex)
+        // One more hostile has joined the room. Returns its slot.
+        public int Reinforce()
         {
-            if (slotIndex < 0 || slotIndex >= _targetCount)
+            if (!IsActive)
             {
-                throw new ArgumentOutOfRangeException("slotIndex");
+                return -1;
             }
 
-            return _targetTypes[slotIndex];
+            Array.Resize(ref _dead, _dead.Length + 1);
+            RemainingHostiles++;
+            return _dead.Length - 1;
         }
 
-        public bool IsSlotResolved(int slotIndex)
+        public bool TryRegisterKill(int slot)
         {
-            return slotIndex >= 0 && slotIndex < _targetCount && _resolvedSlots[slotIndex];
-        }
-
-        public bool TryResolve(int slotIndex, TargetType targetType, bool isValidHit)
-        {
-            if (!IsActive || IsRoomCleared || slotIndex < 0 || slotIndex >= _targetCount ||
-                _resolvedSlots[slotIndex] || _targetTypes[slotIndex] != targetType)
+            if (!IsActive || slot < 0 || slot >= _dead.Length || _dead[slot])
             {
                 return false;
             }
 
-            bool expectedValidHit = targetType == TargetType.HostileDrone || targetType == TargetType.DataCore;
-            if (isValidHit != expectedValidHit ||
-                (targetType == TargetType.DataCore && !IsCoreUnlocked))
-            {
-                return false;
-            }
-
-            _resolvedSlots[slotIndex] = true;
-            if (targetType == TargetType.HostileDrone)
-            {
-                RemainingHostiles--;
-            }
-            else if (targetType == TargetType.DataCore)
-            {
-                CoreSecured = true;
-            }
-
-            IsRoomCleared = CoreSecured && (!_requireClearBeforeCore || RemainingHostiles == 0);
+            _dead[slot] = true;
+            RemainingHostiles--;
             return true;
         }
 
         public void Reset()
         {
-            Array.Clear(_resolvedSlots, 0, _resolvedSlots.Length);
-            _targetTypes = NoTargets;
-            _targetCount = 0;
-            _requireClearBeforeCore = false;
-            IsActive = false;
+            _dead = new bool[0];
             RemainingHostiles = 0;
-            CoreSecured = false;
-            IsRoomCleared = false;
-            ScoreMultiplier = 1f;
-            ActivationRealtime = 0d;
-        }
-
-        public static long ReactionMilliseconds(double activationRealtime, double currentRealtime)
-        {
-            double elapsedMilliseconds = (currentRealtime - activationRealtime) * 1000d;
-            if (elapsedMilliseconds <= 0d)
-            {
-                return 0L;
-            }
-
-            return (long)Math.Round(elapsedMilliseconds, MidpointRounding.AwayFromZero);
+            IsActive = false;
         }
     }
 }

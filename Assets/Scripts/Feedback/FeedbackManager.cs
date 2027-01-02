@@ -1,13 +1,15 @@
+using System;
 using System.Collections.Generic;
 using Breach.Core;
 using Breach.Gameplay;
+using Breach.VFX;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace Breach.Feedback
 {
     [DisallowMultipleComponent]
-    public sealed class FeedbackManager : MonoBehaviour
+    public sealed class FeedbackManager : MonoBehaviour, IFeelTuned
     {
         private const int AudioVoiceCount = 6;
         private const int DefaultBurstPoolSize = 6;
@@ -24,14 +26,27 @@ namespace Breach.Feedback
         [SerializeField] private AudioClip fallbackClickClip;
         [SerializeField] private AudioClip fallbackChimeClip;
         [SerializeField, Range(0f, 0.1f)] private float hitStopSeconds = 0.03f;
+        [SerializeField, Range(0f, 0.1f)] private float doorHitStopSeconds = 0.06f;
         [SerializeField, Range(0f, 1f)] private float audioVolume = 0.7f;
+        [SerializeField, Range(0f, 1f)] private float missTickVolume = 0.6f;
+        // From this many kills in a row the HUD lights the edge in gold; green on top of that makes mud.
+        [SerializeField, Min(2)] private int streakFrom = 3;
         [SerializeField, Range(0.01f, 1f)] private float vignetteFadeSeconds = 0.22f;
         [SerializeField, Range(0f, 1f)] private float vignetteOpacity = 0.28f;
         [SerializeField] private ParticleSystem[] burstPool;
+        // A referenced material is what gets the particle shader into a player build.
+        [SerializeField] private Material particleSource;
         [SerializeField] private Image vignetteImage;
 
         private readonly List<AudioClip> _generatedClips = new List<AudioClip>();
         private AudioSource[] _audioSources;
+        private readonly Dictionary<AudioCue, AudioClip> _extraClips = new Dictionary<AudioCue, AudioClip>();
+        private readonly Dictionary<AudioCue, float> _lastPlayed = new Dictionary<AudioCue, float>();
+        private readonly AudioSource[] _spatialVoices = new AudioSource[SpatialVoiceCount];
+        private int _nextSpatialVoice;
+        private const int SpatialVoiceCount = 10;
+        // The same sound stacked twice in a few frames only gets louder, not clearer.
+        private const float CueRepeatSeconds = 0.045f;
         private GameObject _generatedVoiceRoot;
         private GameObject _generatedBurstRoot;
         private GameObject _generatedVignetteRoot;
@@ -46,6 +61,16 @@ namespace Breach.Feedback
         private int _nextAudioSource;
         private int _nextBurst;
         private bool _ownsAudioSource;
+
+        public void ApplyFeel(GameFeelSettings settings)
+        {
+            hitStopSeconds = settings.killHitStopSeconds;
+            doorHitStopSeconds = settings.doorHitStopSeconds;
+            missTickVolume = settings.missTickVolume;
+            vignetteFadeSeconds = settings.flashSeconds;
+            vignetteOpacity = settings.flashOpacity;
+            streakFrom = settings.comboEscalation && settings.comboPulseStrength > 0f ? settings.comboWarm : int.MaxValue;
+        }
 
         private void Awake()
         {
@@ -70,9 +95,11 @@ namespace Breach.Feedback
 
         private void OnEnable()
         {
+            Sfx.Requested += HandleCueRequested;
             if (breachController != null)
             {
                 breachController.OnBreachStarted += HandleBreachStarted;
+                breachController.OnDoorKicked += HandleDoorKicked;
                 breachController.OnSlowMotionEntered += HandleSlowMotionEntered;
                 breachController.OnSlowMotionExited += HandleSlowMotionExited;
                 breachController.OnBreachReset += HandleBreachReset;
@@ -88,9 +115,11 @@ namespace Breach.Feedback
 
         private void OnDisable()
         {
+            Sfx.Requested -= HandleCueRequested;
             if (breachController != null)
             {
                 breachController.OnBreachStarted -= HandleBreachStarted;
+                breachController.OnDoorKicked -= HandleDoorKicked;
                 breachController.OnSlowMotionEntered -= HandleSlowMotionEntered;
                 breachController.OnSlowMotionExited -= HandleSlowMotionExited;
                 breachController.OnBreachReset -= HandleBreachReset;
@@ -116,7 +145,7 @@ namespace Breach.Feedback
 
             _vignetteRemaining = Mathf.Max(0f, _vignetteRemaining - Time.unscaledDeltaTime);
             float fade = _vignetteDuration <= 0f ? 0f : _vignetteRemaining / _vignetteDuration;
-            vignetteImage.color = new Color(_vignetteColor.r, _vignetteColor.g, _vignetteColor.b, _vignetteOpacity * fade);
+            vignetteImage.color = new Color(_vignetteColor.r, _vignetteColor.g, _vignetteColor.b, vignetteOpacity * fade);
         }
 
         private void OnDestroy()
@@ -179,6 +208,12 @@ namespace Breach.Feedback
                 }
             }
 
+            AudioListener listener = FindObjectOfType<AudioListener>();
+            if (listener != null && listener.GetComponent<MasterLimiter>() == null)
+            {
+                listener.gameObject.AddComponent<MasterLimiter>();
+            }
+
             ConfigureAudioSource(audioSource);
             _audioSources = new AudioSource[AudioVoiceCount];
             _audioSources[0] = audioSource;
@@ -194,12 +229,33 @@ namespace Breach.Feedback
                 _audioSources[i] = voice;
             }
 
+            for (int i = 0; i < SpatialVoiceCount; i++)
+            {
+                GameObject voiceObject = new GameObject("World Voice " + i);
+                voiceObject.transform.SetParent(_generatedVoiceRoot.transform, false);
+                AudioSource voice = voiceObject.AddComponent<AudioSource>();
+                ConfigureAudioSource(voice);
+                voice.spatialBlend = 1f;
+                voice.rolloffMode = AudioRolloffMode.Linear;
+                voice.minDistance = 2.5f;
+                voice.maxDistance = 32f;
+                _spatialVoices[i] = voice;
+            }
+
             doorBreachClip = EnsureClip(doorBreachClip, AudioCue.DoorBreach, null);
             slowMotionEnterClip = EnsureClip(slowMotionEnterClip, AudioCue.SlowMotionEnter, fallbackClickClip);
             slowMotionExitClip = EnsureClip(slowMotionExitClip, AudioCue.SlowMotionExit, fallbackClickClip);
             hostileNeutralizedClip = EnsureClip(hostileNeutralizedClip, AudioCue.HostileNeutralized, fallbackClickClip);
             penaltyClip = EnsureClip(penaltyClip, AudioCue.Penalty, fallbackClickClip);
             objectiveSecuredClip = EnsureClip(objectiveSecuredClip, AudioCue.ObjectiveSecured, fallbackChimeClip);
+            // Made now rather than when first heard, which would be in the middle of a fight.
+            foreach (AudioCue cue in Enum.GetValues(typeof(AudioCue)))
+            {
+                if (cue > AudioCue.ObjectiveSecured && !_extraClips.ContainsKey(cue))
+                {
+                    _extraClips.Add(cue, EnsureClip(null, cue, null));
+                }
+            }
         }
 
         private void InitializeBurstPool()
@@ -226,10 +282,10 @@ namespace Breach.Feedback
                 burstPool[i] = particleSystem;
             }
 
-            Shader particleShader = Shader.Find("Particles/Standard Unlit");
+            Shader particleShader = particleSource != null ? particleSource.shader : Shader.Find("Particles/Standard Unlit");
             if (particleShader != null)
             {
-                _particleMaterial = new Material(particleShader);
+                _particleMaterial = particleSource != null ? new Material(particleSource) : new Material(particleShader);
                 for (int i = 0; i < burstPool.Length; i++)
                 {
                     ParticleSystemRenderer particleRenderer = burstPool[i].GetComponent<ParticleSystemRenderer>();
@@ -312,6 +368,7 @@ namespace Breach.Feedback
                 return;
             }
 
+            particleSystem.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
             ParticleSystem.MainModule main = particleSystem.main;
             main.playOnAwake = false;
             main.loop = false;
@@ -354,10 +411,65 @@ namespace Breach.Feedback
             return texture;
         }
 
+        private void HandleCueRequested(AudioCue cue)
+        {
+            PlayCue(cue);
+        }
+
+        private float Loudness(AudioCue cue)
+        {
+            switch (cue)
+            {
+                case AudioCue.Footstep: return 0.45f;
+                case AudioCue.HitTick: return 0.7f;
+                case AudioCue.ShellDrop: return 0.6f;
+                case AudioCue.Ricochet: return 0.7f;
+                case AudioCue.MissTick: return missTickVolume;
+                // Under the enemies' own warnings, which the player needs to hear.
+                case AudioCue.Siren: return 0.32f;
+                case AudioCue.CountdownTick: return 0.6f;
+                default: return 1f;
+            }
+        }
+
         private void HandleBreachStarted(EntryType entryType)
         {
+            // A kicked door stays shut, and silent, until the boot lands.
+            if (entryType == EntryType.SafeEntry)
+            {
+                PlayCue(AudioCue.DoorBreach);
+                FlashVignette(Color.cyan, vignetteFadeSeconds, vignetteOpacity);
+            }
+        }
+
+        private void HandleDoorKicked()
+        {
             PlayCue(AudioCue.DoorBreach);
+            Sfx.Play(AudioCue.DoorKick);
             FlashVignette(Color.cyan, vignetteFadeSeconds, vignetteOpacity);
+            breachController.RequestHitStop(doorHitStopSeconds);
+
+            Doorway door = gameManager == null || gameManager.Rooms == null ? null : gameManager.Rooms.ArmedDoor;
+            if (door == null || VFXPool.Instance == null)
+            {
+                return;
+            }
+
+            // Splinters off both leaves and brass off the lock between them: on the player's side of the
+            // door, where they are seen at once, and below the eye, where they hide nobody.
+            Vector3 into = door.transform.forward;
+            Vector3 boot = (door.LeftLeaf.position + door.RightLeaf.position) * 0.5f + Vector3.up * 1.2f - into * 0.1f;
+            var pale = new Color(0.9f, 0.68f, 0.42f);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                Vector3 leaf = boot + door.transform.right * (side * 0.5f);
+                VFXPool.Instance.Burst(leaf + Vector3.up * 0.2f, into, pale, 8, 4f, 0.045f, 6f);
+                VFXPool.Instance.Burst(leaf - Vector3.up * 0.5f, into, new Color(0.5f, 0.24f, 0.12f), 8, 4f, 0.05f, 5f);
+            }
+
+            VFXPool.Instance.Burst(boot, into, pale, 10, 5f, 0.035f, 5f);
+            VFXPool.Instance.Burst(boot, into, new Color(1f, 0.74f, 0.28f), 6, 5f, 0.03f);
+            VFXPool.Instance.Flash(boot, new Color(1f, 0.82f, 0.55f), 6f);
         }
 
         private void HandleSlowMotionEntered()
@@ -401,6 +513,11 @@ namespace Breach.Feedback
 
         private void HandleTimeFeedback(float seconds)
         {
+            if (seconds >= 0f && gameManager.CurrentRun.Chain >= streakFrom)
+            {
+                return;
+            }
+
             FlashVignette(seconds >= 0f ? Color.green : Color.red, vignetteFadeSeconds, vignetteOpacity);
         }
 
@@ -425,7 +542,36 @@ namespace Breach.Feedback
                 case AudioCue.HostileNeutralized: clip = hostileNeutralizedClip; break;
                 case AudioCue.Penalty: clip = penaltyClip; break;
                 case AudioCue.ObjectiveSecured: clip = objectiveSecuredClip; break;
-                default: return;
+                default:
+                    if (!_extraClips.TryGetValue(cue, out clip))
+                    {
+                        clip = EnsureClip(null, cue, null);
+                        _extraClips.Add(cue, clip);
+                    }
+
+                    break;
+            }
+
+            float now = Time.realtimeSinceStartup;
+            if (_lastPlayed.TryGetValue(cue, out float last) && now - last < CueRepeatSeconds)
+            {
+                return;
+            }
+
+            _lastPlayed[cue] = now;
+            if (Sfx.Position.HasValue)
+            {
+                // Positional sounds tell the player where an attack or hit is.
+                AudioSource world = _spatialVoices[_nextSpatialVoice];
+                _nextSpatialVoice = (_nextSpatialVoice + 1) % SpatialVoiceCount;
+                if (world != null && clip != null)
+                {
+                    world.transform.position = Sfx.Position.Value;
+                    world.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
+                    world.PlayOneShot(clip, audioVolume * Loudness(cue));
+                }
+
+                return;
             }
 
             AudioSource voice = GetAvailableAudioSource();
@@ -436,8 +582,8 @@ namespace Breach.Feedback
 
             voice.pitch = cue == AudioCue.HostileNeutralized
                 ? Mathf.Clamp(0.9f + Mathf.Max(0, combo - 1) * 0.065f, 0.8f, 1.8f)
-                : 1f;
-            voice.PlayOneShot(clip, audioVolume);
+                : (cue == AudioCue.Footstep || cue == AudioCue.Gunshot ? UnityEngine.Random.Range(0.94f, 1.06f) : 1f);
+            voice.PlayOneShot(clip, audioVolume * Loudness(cue));
         }
 
         private AudioSource GetAvailableAudioSource()
